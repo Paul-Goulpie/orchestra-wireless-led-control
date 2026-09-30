@@ -120,7 +120,7 @@ static bool wait_for_tx_irq(void)
     lseek(g_irq_fd, 0, SEEK_SET);
     read(g_irq_fd, dummy, sizeof(dummy));
 
-    struct pollfd pfd = { .fd = g_irq_fd, .events = POLLPRI | POLLERR };
+    struct pollfd pfd = { .fd = g_irq_fd, .events = POLLPRI | POLLERR, .revents = 0 };
     int ret = poll(&pfd, 1, IRQ_TX_TIMEOUT_MS);
 
     /* Always clear IRQ flags via SPI regardless of poll outcome */
