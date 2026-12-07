@@ -75,6 +75,8 @@ static_assert(sizeof(node_packet_v1) == RADIO_PAYLOAD_SIZE,
 #define RX_TIMEOUT_MS   2000UL
 #define STATS_INTERVAL  10000UL
 #define TEST_CHASE_MS   100UL
+#define TEST_HUE_STEP   32      // hue increment per lap (256 = full wheel)
+#define TEST_TAIL_FADE  160     // tail fade per step (255 = no tail, lower = longer)
 
 // ============================================================
 //  Globals
@@ -176,15 +178,21 @@ void leds_apply(const uint8_t *rgb) {
     leds_on = true;
 }
 
+// Chase with a fading tail; the hue shifts by TEST_HUE_STEP at each lap
+// so every pass shows a new color (full rainbow cycle in ~8 laps).
 void do_test_chase() {
     static uint8_t        pos = 0;
+    static uint8_t        hue = HUE_BLUE;
     static unsigned long  ts  = 0;
     if (millis() - ts < TEST_CHASE_MS) return;
-    fill_solid(leds, NUM_LEDS, CRGB::Black);
-    leds[pos] = CRGB(0, 0, 255);
+    fadeToBlackBy(leds, NUM_LEDS, TEST_TAIL_FADE);
+    leds[pos] = CHSV(hue, 255, 255);
     FastLED.show();
-    pos = (pos + 1) % NUM_LEDS;
-    ts  = millis();
+    if (++pos >= NUM_LEDS) {
+        pos  = 0;
+        hue += TEST_HUE_STEP;
+    }
+    ts = millis();
 }
 
 // ============================================================
