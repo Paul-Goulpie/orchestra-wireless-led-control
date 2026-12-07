@@ -38,7 +38,7 @@ QLC+ (DMX / sACN — E1.31 unicast or multicast)
 - frame_id for duplicate / late-packet detection
 - Hardware CRC-16 (NRF24L01 built-in) — no software CRC overhead
 - Jumper-configurable node address (no firmware recompile)
-- Jumper-activated test mode (blue LED chenillard)
+- Jumper-activated test mode (color-cycling LED chase)
 - Radio statistics printed every 10 s over UART
 - 2 s RX timeout → LEDs off on signal loss
 
@@ -56,7 +56,11 @@ QLC+ (DMX / sACN — E1.31 unicast or multicast)
 - RF-Nano (ATmega328P + NRF24L01+ integrated)
 - WS2812B LED strip — 10 LEDs
 - 6 address jumpers + 1 test-mode jumper
+- 330 Ω series resistor + 10 kΩ pull-down on DIN, 1000 µF bulk capacitor
 - 5 V power supply
+
+See [docs/node-wiring.md](docs/node-wiring.md) for the wiring diagram
+(bench setup with lab power supply).
 
 ------------------------------------------------------------------------
 
@@ -148,7 +152,7 @@ make monitor PORT=/dev/ttyUSB0   # view UART logs at 115200 baud
   /resources    → default_config.json (embedded in binary)
   /docs         → spi-wiring.md, INSTALL.md
   /systemd      → orchgateway.service
-/docs           → Protocol specification and architecture
+/docs           → Protocol specification, architecture, node wiring
 ```
 
 ------------------------------------------------------------------------

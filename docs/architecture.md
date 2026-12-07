@@ -46,14 +46,19 @@ the embedded RGB data directly to the LED strip.
 
 Jumper changes take effect immediately without reset.
 
+Strip wiring, power supply and bill of materials: see
+[node-wiring.md](node-wiring.md).
+
 ### Address encoding
 
 6 bits → valid node addresses **1–60** (0 = unconfigured, ignored).
 
 ### Test mode (chenillard)
 
-Pulling `D3` LOW disables radio processing and runs a blue LED chase
-(one LED lit at a time, 100 ms/step). Used to verify wiring before deployment.
+Pulling `D2` LOW disables radio processing and runs an LED chase
+(one LED lit at a time with a fading tail, 100 ms/step). The color changes
+at each lap (8 hues across the color wheel). Used to verify wiring before
+deployment.
 
 ---
 
