@@ -159,3 +159,62 @@ Utilise des libs pour RF24
 Utilise des libs pour sACN
 
 Si j'ai oublié des éléments , rajoute les.
+
+
+-------------------------------------------------------------------------------
+
+
+item_by_universe=17
+channel_by_item=30
+universe=1
+for item in {0..16}; do
+echo "  <Fixture>
+   <Manufacturer>Paul Goulpié</Manufacturer>
+   <Model>orchestra-head-led</Model>
+   <Mode>default</Mode>
+   <ID>$(( ${item} + ${universe} * ${item_by_universe} ))</ID>
+   <Name>orchestra-head-led #$(printf %02d $(( ${item} + 1 + ${universe} * ${item_by_universe} )))</Name>
+   <Universe>${universe}</Universe>
+   <Address>$(( ${item} * ${channel_by_item} ))</Address>
+   <Channels>30</Channels>
+  </Fixture>"
+done
+
+
+item_by_universe=17
+channel_by_item=30
+for universe in {0..4}; do
+    for item in {0..16}; do
+    echo "  <Fixture>
+   <Manufacturer>Paul Goulpié</Manufacturer>
+   <Model>orchestra-head-led</Model>
+   <Mode>default</Mode>
+   <ID>$(( ${item} + ${universe} * ${item_by_universe} ))</ID>
+   <Name>orchestra-head-led #$(printf %02d $(( ${item} + 1 + ${universe} * ${item_by_universe} )))</Name>
+   <Universe>${universe}</Universe>
+   <Address>$(( ${item} * ${channel_by_item} ))</Address>
+   <Channels>30</Channels>
+  </Fixture>"
+    done
+done
+
+for led in {0..9}; do
+    echo "  <Head>
+   <Channel>$(( ${led} * 3 + 0 ))</Channel>
+   <Channel>$(( ${led} * 3 + 1 ))</Channel>
+   <Channel>$(( ${led} * 3 + 2 ))</Channel>
+  </Head>"
+done
+
+  <Head>
+   <Channel>0</Channel>
+   <Channel>1</Channel>
+   <Channel>2</Channel>
+  </Head>
+  <Head>
+   <Channel>3</Channel>
+   <Channel>4</Channel>
+   <Channel>5</Channel>
+  </Head>
+
+- 2026-09-30: fixed -Wmissing-field-initializers warning in gateway/src/radio.cpp (pollfd .revents = 0), commit 4deb455
