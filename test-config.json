@@ -16,7 +16,7 @@
     {
       "name": "universe_1",
       "id": 1,
-      "multicast": "239.255.0.18",
+      "multicast": "239.255.0.1",
       "port": 5568
     },
     {
