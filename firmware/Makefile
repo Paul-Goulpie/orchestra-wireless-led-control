@@ -13,9 +13,11 @@ OUTPUT_DIR := build
 # ============================================================
 #  arduino-cli detection
 # ============================================================
-ARDUINO_CLI_BIN := $(shell which $(CLI) 2>/dev/null || echo /usr/local/bin/$(CLI) 2>/dev/null)
-# Re-check that the resolved path actually exists
-ARDUINO_CLI_BIN := $(shell test -x "$(ARDUINO_CLI_BIN)" && echo "$(ARDUINO_CLI_BIN)")
+# Search order: repo-local bin/ → /usr/local/bin → PATH (first match wins)
+ARDUINO_CLI_BIN := $(firstword \
+  $(wildcard ../bin/$(CLI)) \
+  $(wildcard /usr/local/bin/$(CLI)) \
+  $(shell which $(CLI) 2>/dev/null))
 
 define ARDUINO_CLI_INSTALL_MSG
 
