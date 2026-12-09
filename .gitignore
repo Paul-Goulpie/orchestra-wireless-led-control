@@ -10,3 +10,6 @@ nrf24l01-pa-lna/
 
 # Python bytecode
 __pycache__/
+
+# Cross-compiled gateway dependencies (tools/build-cross-deps.sh)
+gateway/cross/

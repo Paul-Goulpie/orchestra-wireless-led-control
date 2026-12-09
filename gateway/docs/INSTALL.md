@@ -54,17 +54,40 @@ Binary is placed in `gateway/build/orchgateway`.
 
 ## Cross-compile (from x86 host to aarch64)
 
-```bash
-sudo apt-get install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+Dependencies are built once as **static libraries** into a local prefix
+(`gateway/cross/aarch64-linux-gnu/`, git-ignored) by a helper script, which
+fetches RF24 (v1.5.0, SPIDEV driver), sACN (v4.0.0.5) + EtcPal and cJSON:
 
-# Build RF24 for target (install sysroot with RF24 headers + lib on host)
-# ... or copy headers/libs from the target into a sysroot
+```bash
+sudo apt-get install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu cmake git
 
 cd gateway
-make CROSS_PREFIX=aarch64-linux-gnu-
+./tools/build-cross-deps.sh                      # once
+make CROSS_PREFIX=aarch64-linux-gnu- CROSS_DEPS=cross/aarch64-linux-gnu
 ```
 
-Copy `build/orchgateway` to the Orange Pi Zero 3.
+The binary is placed in `gateway/build/aarch64-linux-gnu/orchgateway`
+(native and cross objects are kept apart). RF24, sACN, EtcPal, cJSON,
+libstdc++ and libgcc are linked statically: the binary only depends on the
+target's glibc, so **nothing has to be installed on the target**.
+
+The host glibc must not be newer than the target's (e.g. Ubuntu 22.04 host,
+glibc 2.35 → Debian 13 / Armbian trixie target, glibc 2.41). Check with:
+
+```bash
+aarch64-linux-gnu-objdump -T build/aarch64-linux-gnu/orchgateway \
+  | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1
+```
+
+### Deploy and run without root
+
+```bash
+scp build/aarch64-linux-gnu/orchgateway <user>@<target>:
+ssh <user>@<target> './orchgateway -v -f orchgateway.json'
+```
+
+The user must be in the `spi` and `gpio` groups (access to `/dev/spidev0.0`
+and `/dev/gpiochip0`).
 
 ---
 
