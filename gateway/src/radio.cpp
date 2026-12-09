@@ -2,13 +2,19 @@
  * radio.cpp — C++ wrapper around the RF24 Linux library.
  *
  * TX modes:
- *   IRQ-driven (irq_pin >= 0): writeFast() + poll() on GPIO sysfs falling edge.
+ *   IRQ-driven (irq_pin >= 0): writeFast() + poll() on a falling-edge event
+ *     from the GPIO character device (Linux GPIO uAPI v2, /dev/gpiochipN).
  *     The IRQ pin (active LOW) is asserted by the NRF24L01+ when TX_DS fires,
  *     i.e. after the packet has been sent over the air.
  *     MAX_RT and RX_DR are masked on the IRQ pin (auto-ACK disabled → MAX_RT
  *     never fires; we are TX-only → RX_DR irrelevant).
  *
  *   Blocking fallback (irq_pin = -1): RF24::write() polls the STATUS register.
+ *
+ * GPIO numbering: irq_pin and ce_pin are line offsets on the GPIO chip
+ * RF24_LINUX_GPIO_CHIP (default /dev/gpiochip0) — e.g. BCM numbers on a
+ * Raspberry Pi. The legacy sysfs interface (/sys/class/gpio) is not used:
+ * its global numbering depends on the kernel (base 512 on recent kernels).
  *
  * Library: https://github.com/nRF24/RF24
  * Install: see gateway/docs/INSTALL.md
@@ -19,6 +25,9 @@
 #include "log.h"
 
 #include <RF24/RF24.h>
+
+#include <linux/gpio.h>
+#include <sys/ioctl.h>
 
 #include <fcntl.h>
 #include <poll.h>
@@ -35,93 +44,81 @@ static const uint8_t PIPE_ADDR[5] = { 0xE1, 0xF0, 0xF0, 0xE8, 0xE8 };
  * 5 ms is very conservative but keeps us responsive. */
 #define IRQ_TX_TIMEOUT_MS 5
 
+/* GPIO chip shared with the RF24 library (CE line), so that irq_pin and
+ * ce_pin use the same numbering. Overridable at build time. */
+#ifndef RF24_LINUX_GPIO_CHIP
+#define RF24_LINUX_GPIO_CHIP "/dev/gpiochip0"
+#endif
+
 static RF24 *g_radio   = nullptr;
 static int   g_repeats = 1;
-static int   g_irq_fd  = -1;   /* sysfs value fd, -1 = IRQ not used */
-static int   g_irq_pin = -1;   /* BCM GPIO number */
+static int   g_irq_fd  = -1;   /* GPIO line request fd, -1 = IRQ not used */
 
 /* -----------------------------------------------------------------------
- * GPIO sysfs helpers
+ * GPIO character device helpers (Linux GPIO uAPI v2)
  * --------------------------------------------------------------------- */
 
-static int irq_gpio_setup(int pin)
+/* Request `line` on `chip` as an input with falling-edge detection.
+ * Returns the line request fd (readable / pollable for edge events),
+ * or -1 on error. */
+static int irq_gpio_setup(const char *chip, int line)
 {
-    char path[64];
-    char buf[16];
-    int  n, fd;
-
-    /* Export (ignore EBUSY — already exported from a previous run) */
-    fd = open("/sys/class/gpio/export", O_WRONLY);
-    if (fd >= 0) {
-        n = snprintf(buf, sizeof(buf), "%d", pin);
-        write(fd, buf, n);   /* EBUSY is expected if already exported */
-        close(fd);
-        usleep(100000);      /* let udev create the sysfs files */
-    }
-
-    /* direction = in */
-    snprintf(path, sizeof(path), "/sys/class/gpio/gpio%d/direction", pin);
-    fd = open(path, O_WRONLY);
-    if (fd < 0) {
-        LOG_ERROR("IRQ GPIO %d: open direction: %s", pin, strerror(errno));
-        return -1;
-    }
-    write(fd, "in", 2);
-    close(fd);
-
-    /* edge = falling  (IRQ is active LOW → asserted on falling edge) */
-    snprintf(path, sizeof(path), "/sys/class/gpio/gpio%d/edge", pin);
-    fd = open(path, O_WRONLY);
-    if (fd < 0) {
-        LOG_ERROR("IRQ GPIO %d: open edge: %s", pin, strerror(errno));
-        return -1;
-    }
-    write(fd, "falling", 7);
-    close(fd);
-
-    /* Open value file for poll() */
-    snprintf(path, sizeof(path), "/sys/class/gpio/gpio%d/value", pin);
-    fd = open(path, O_RDONLY | O_NONBLOCK);
-    if (fd < 0) {
-        LOG_ERROR("IRQ GPIO %d: open value: %s", pin, strerror(errno));
+    int chip_fd = open(chip, O_RDONLY | O_CLOEXEC);
+    if (chip_fd < 0) {
+        LOG_ERROR("IRQ: open %s: %s", chip, strerror(errno));
         return -1;
     }
 
-    /* Initial read clears any stale pending interrupt */
-    char dummy[4];
-    read(fd, dummy, sizeof(dummy));
+    struct gpio_v2_line_request req;
+    memset(&req, 0, sizeof(req));
+    req.offsets[0]   = (uint32_t)line;
+    req.num_lines    = 1;
+    /* IRQ is active LOW → interrupt asserted on the falling edge.
+     * Pull-up keeps the line defined if the module is unplugged. */
+    req.config.flags = GPIO_V2_LINE_FLAG_INPUT |
+                       GPIO_V2_LINE_FLAG_EDGE_FALLING |
+                       GPIO_V2_LINE_FLAG_BIAS_PULL_UP;
+    req.event_buffer_size = 16;
+    snprintf(req.consumer, sizeof(req.consumer), "orchgateway-irq");
 
-    return fd;
+    int ret = ioctl(chip_fd, GPIO_V2_GET_LINE_IOCTL, &req);
+    int err = errno;
+    close(chip_fd);   /* the line request fd stays valid on its own */
+
+    if (ret < 0) {
+        LOG_ERROR("IRQ: request line %d on %s: %s", line, chip, strerror(err));
+        return -1;
+    }
+
+    /* Non-blocking reads so that draining stale events never blocks */
+    int fl = fcntl(req.fd, F_GETFL);
+    fcntl(req.fd, F_SETFL, fl | O_NONBLOCK);
+    return req.fd;
 }
 
-static void irq_gpio_unexport(int pin)
+/* Discard any queued edge event (must be called before loading a packet). */
+static void irq_drain_events(void)
 {
-    int fd = open("/sys/class/gpio/unexport", O_WRONLY);
-    if (fd >= 0) {
-        char buf[16];
-        int n = snprintf(buf, sizeof(buf), "%d", pin);
-        write(fd, buf, n);
-        close(fd);
-    }
+    struct gpio_v2_line_event ev[4];
+    while (read(g_irq_fd, ev, sizeof(ev)) > 0)
+        ;
 }
 
 /* -----------------------------------------------------------------------
  * IRQ-driven TX wait
  *
- * Must be called immediately after writeFast().
- * poll() blocks until the IRQ pin goes LOW (TX_DS asserted).
+ * Must be called right after writeFast(); stale events must have been
+ * drained before writeFast() (see radio_send). Edge events are queued by
+ * the kernel, so an IRQ firing before poll() is not lost.
  * whatHappened() reads and clears the STATUS flags, which de-asserts IRQ.
  * --------------------------------------------------------------------- */
 
 static bool wait_for_tx_irq(void)
 {
-    /* Drain any residual value so poll() detects only the next edge */
-    char dummy[4];
-    lseek(g_irq_fd, 0, SEEK_SET);
-    read(g_irq_fd, dummy, sizeof(dummy));
-
-    struct pollfd pfd = { .fd = g_irq_fd, .events = POLLPRI | POLLERR, .revents = 0 };
+    struct pollfd pfd = { .fd = g_irq_fd, .events = POLLIN, .revents = 0 };
     int ret = poll(&pfd, 1, IRQ_TX_TIMEOUT_MS);
+    if (ret > 0)
+        irq_drain_events();   /* consume the falling-edge event */
 
     /* Always clear IRQ flags via SPI regardless of poll outcome */
     bool tx_ok, tx_fail, rx_ready;
@@ -196,13 +193,13 @@ int radio_init(const radio_config_t *cfg)
          */
         g_radio->maskIRQ(false, true, true);
 
-        g_irq_fd = irq_gpio_setup(cfg->irq_pin);
+        g_irq_fd = irq_gpio_setup(RF24_LINUX_GPIO_CHIP, cfg->irq_pin);
         if (g_irq_fd < 0) {
-            LOG_WARN("IRQ GPIO %d setup failed — falling back to blocking TX",
+            LOG_WARN("IRQ line %d setup failed — falling back to blocking TX",
                      cfg->irq_pin);
         } else {
-            g_irq_pin = cfg->irq_pin;
-            LOG_INFO("IRQ-driven TX enabled on GPIO %d", cfg->irq_pin);
+            LOG_INFO("IRQ-driven TX enabled on %s line %d",
+                     RF24_LINUX_GPIO_CHIP, cfg->irq_pin);
         }
     }
 
@@ -228,6 +225,7 @@ int radio_send(const void *data, uint8_t len)
     for (int i = 0; i <= g_repeats; i++) {
         if (g_irq_fd >= 0) {
             /* IRQ-driven: non-blocking load + GPIO interrupt wait */
+            irq_drain_events();
             g_radio->writeFast(data, len);
             if (!wait_for_tx_irq())
                 ok = false;
@@ -244,10 +242,8 @@ int radio_send(const void *data, uint8_t len)
 void radio_close(void)
 {
     if (g_irq_fd >= 0) {
-        close(g_irq_fd);
+        close(g_irq_fd);   /* releases the GPIO line */
         g_irq_fd = -1;
-        irq_gpio_unexport(g_irq_pin);
-        g_irq_pin = -1;
     }
     delete g_radio;
     g_radio = nullptr;

@@ -150,30 +150,36 @@ transmission (TX_DS). `orchgateway` uses it to avoid busy-polling the STATUS
 register over SPI after each packet:
 
 - `maskIRQ(tx_ok=false, tx_fail=true, rx_ready=true)` — only TX_DS asserts the pin
-- After `writeFast()`, the gateway does a `poll(POLLPRI, 5 ms)` on the GPIO sysfs
-  value file and calls `whatHappened()` to clear the flag
+- The IRQ line is requested through the GPIO character device
+  (`/dev/gpiochip0`, Linux GPIO uAPI v2) as an input with falling-edge
+  detection and pull-up
+- Before each `writeFast()` stale edge events are drained; after it the
+  gateway does a `poll(POLLIN, 5 ms)` on the line request fd and calls
+  `whatHappened()` to clear the flag. Edge events are queued by the kernel,
+  so an IRQ firing before `poll()` is never lost
 - On timeout (no IRQ within 5 ms) the TX FIFO is flushed and the send is retried
   on the next cycle
 
 To **disable** IRQ (blocking TX fallback): set `"irq_pin": -1`.
 
-### Sysfs GPIO numbering offset (kernel ≥ 6.6)
+### GPIO numbering
 
-`irq_pin` is used as a **sysfs** GPIO number (`/sys/class/gpio/gpio<N>`).
-On recent kernels (Raspberry Pi OS Bookworm with kernel ≥ 6.6, recent
-Armbian), the GPIO controller is no longer registered at base 0: the sysfs
-number is `base + line`. On a Raspberry Pi the base is usually **512**, so
-BCM GPIO 24 becomes **536**.
+`ce_pin` and `irq_pin` are **line offsets on `/dev/gpiochip0`** — the same
+numbering as `gpioget -c gpiochip0 <line>` / `gpioinfo`:
 
-Check the base of the main GPIO controller:
+| Board | Numbering | CE | IRQ |
+|---|---|:-:|:-:|
+| Raspberry Pi | BCM number | 25 | 24 |
+| Orange Pi Zero 3 | `bank × 32 + pin` (PA0 = 0, PC6 = 2 × 32 + 6) | 0 | 70 |
 
-```bash
-grep -H . /sys/class/gpio/gpiochip*/base /sys/class/gpio/gpiochip*/label
-```
+Both lines must belong to the same chip: the CE line is driven by the RF24
+library on `RF24_LINUX_GPIO_CHIP` (default `/dev/gpiochip0`) and the gateway
+uses the same chip for IRQ.
 
-If the base is not 0, set `"irq_pin"` to `base + line` (e.g. `536` on a
-Raspberry Pi), or `-1` to fall back to blocking TX. `ce_pin` is not affected:
-it is handled by the RF24 library.
+The legacy sysfs interface (`/sys/class/gpio`) is **not** used: on recent
+kernels (≥ 6.6) its global numbers are offset (e.g. `gpiochip512`, BCM 24 →
+`gpio536`), which made configuration kernel-dependent. With the character
+device the configured numbers stay the same whatever the kernel.
 
 ---
 
