@@ -7,3 +7,6 @@ bin/
 
 # Saved vendor pages (reference only)
 nrf24l01-pa-lna/
+
+# Python bytecode
+__pycache__/
