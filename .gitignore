@@ -4,3 +4,6 @@ gateway/src/default_config_data.h
 
 # Local tool binaries (arduino-cli, ...)
 bin/
+
+# Saved vendor pages (reference only)
+nrf24l01-pa-lna/
