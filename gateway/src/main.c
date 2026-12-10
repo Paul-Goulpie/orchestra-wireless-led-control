@@ -50,7 +50,7 @@
 #include "log.h"
 
 #define APP_NAME    "orchgateway"
-#define APP_VERSION "1.3.0"
+#define APP_VERSION "1.4.0"
 #define DEFAULT_CFG "/etc/orchgateway.json"
 
 /* Max radio silence before a keepalive SYNC (nodes leave sync mode after 3 s) */
