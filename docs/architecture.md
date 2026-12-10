@@ -323,17 +323,25 @@ Use QLC+ to map fixtures to the appropriate universe/start-channel.
 
 | `data_rate` | Air time / packet | 60-node burst (repeat 1 + 3 SYNC) |
 |---|---|---|
-| `1mbps` (default) | ~325 µs | ~40 ms |
-| `250kbps` | ~1.29 ms | ~158 ms |
+| `1mbps` (default) | ~325 µs (362 µs average with PLL re-locks) | ~44 ms |
+| `250kbps` | ~1.29 ms | ~175 ms |
 
 250 kbps improves sensitivity (range) at the cost of 4x longer bursts: a
-global change reaches the nodes ~160 ms after the DMX frame instead of
-~42 ms, and the radio saturates at ~6 full updates per second. The node
+global change reaches the nodes ~177 ms after the DMX frame instead of
+~46 ms, and the radio saturates at ~5.7 full updates per second.
+
+**4 ms TX limit.** The nRF24L01+ PLL runs open-loop in TX mode and the
+datasheet forbids staying in TX mode for more than 4 ms. Bursts are
+streamed through the TX FIFO, so the gateway drains the FIFO and pulses CE
+low every 3 packets at 250 kbps (12 at 1 Mbps, 24 at 2 Mbps) to re-lock the
+PLL (130 µs). Measured at 250 kbps on a node ~1 m away: 90-94 % of packets
+received when a whole 158 ms burst was sent in one TX stretch, 98.4 % with
+the limit (the remaining difference is within the measurement error). The node
 firmware must be built with the same rate (`make RADIO_RATE_KBPS=250`).
 
 With a PA+LNA module, `pa_level` `high`/`max` overloads the receiver of a
-node close to the antenna. Measured at ~1 m, 250 kbps: `min`/`low` 100 %
-of packets received, `high` 40 %, `max` 12 %. Keep the antenna a few metres
+node close to the antenna. Measured at ~1 m, 250 kbps (before the 4 ms TX
+limit): `min`/`low` no overload, `high` 40 % of packets received, `max` 12 %. Keep the antenna a few metres
 above/away from the nearest node, and pick the lowest level that still
 covers the farthest one (range test with `tools/sacn-bench.py` and the node
 `frames_lost` / `duplicate` counters).

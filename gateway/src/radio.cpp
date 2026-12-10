@@ -59,6 +59,8 @@ static const uint8_t PIPE_ADDR[5] = { 0xE1, 0xF0, 0xF0, 0xE8, 0xE8 };
 
 static RF24 *g_radio   = nullptr;
 static int   g_repeats = 1;
+static int   g_stream_max = 0;  /* max packets per continuous TX stretch (~4 ms) */
+static int   g_stream_n   = 0;  /* packets sent since CE was last raised */
 static int   g_irq_fd  = -1;   /* GPIO line request fd, -1 = IRQ not used */
 
 /* -----------------------------------------------------------------------
@@ -189,6 +191,11 @@ int radio_init(const radio_config_t *cfg)
     static const rf24_pa_dbm_e pa_map[] = {
         RF24_PA_MIN, RF24_PA_LOW, RF24_PA_HIGH, RF24_PA_MAX
     };
+    /* Packets per TX stretch so that one stretch stays under ~4 ms
+     * (on-air time ~1.29 ms / 325 us / 165 us at 250k / 1M / 2M) */
+    g_stream_max = (cfg->data_rate == RADIO_RATE_250KBPS) ? 3 :
+                   (cfg->data_rate == RADIO_RATE_2MBPS)   ? 24 : 12;
+
     g_radio->setPALevel(pa_map[cfg->pa_level <= RADIO_PA_MAX ? cfg->pa_level : RADIO_PA_MAX]);
     g_radio->setAutoAck(false);
     g_radio->setPayloadSize(NODE_PACKET_SIZE);
@@ -221,20 +228,38 @@ int radio_init(const radio_config_t *cfg)
 
     static const char *pa_str[] = { "min", "low", "high", "max" };
 
-    LOG_INFO("Radio OK — chip=%s channel=%u rate=%s pa=%s CE=%u IRQ=%s SPI=%s repeat=%d sync=%d",
+    LOG_INFO("Radio OK — chip=%s channel=%u rate=%s pa=%s CE=%u IRQ=%s SPI=%s repeat=%d sync=%d stretch=%d",
              g_radio->isPVariant() ? "nRF24L01+" : "nRF24L01",
              cfg->channel, rate_str,
              pa_str[cfg->pa_level <= RADIO_PA_MAX ? cfg->pa_level : RADIO_PA_MAX],
              cfg->ce_pin,
              g_irq_fd >= 0 ? "enabled" : "disabled (blocking)",
-             cfg->spi_device, g_repeats, cfg->sync_count);
+             cfg->spi_device, g_repeats, cfg->sync_count, g_stream_max);
 
     return 0;
 }
 
-/* Load one payload into the TX FIFO (CE stays HIGH). */
+/* Load one payload into the TX FIFO (CE stays HIGH).
+ *
+ * The nRF24L01+ PLL runs open-loop in TX mode and the datasheet forbids
+ * staying in TX mode for more than 4 ms. With the FIFO kept loaded and CE
+ * HIGH the chip would chain a whole burst (158 ms at 250 kbps) in one TX
+ * stretch, so after g_stream_max packets the FIFO is drained and CE pulsed
+ * LOW: the next packet re-locks the PLL (130 us settling). */
 static bool load_packet(const void *pkt, uint8_t len)
 {
+    if (g_stream_max > 0 && g_stream_n >= g_stream_max) {
+        if (g_irq_fd >= 0) {
+            if (!wait_tx_fifo(true))
+                return false;
+            g_radio->ce(LOW);
+        } else if (!g_radio->txStandBy()) {   /* drains, then CE LOW */
+            return false;
+        }
+        g_stream_n = 0;
+    }
+    g_stream_n++;
+
     if (g_irq_fd >= 0) {
         /* Sleep on IRQ until a FIFO slot is free, then load without
          * blocking (writeFast only spins while the FIFO is full). */
@@ -259,6 +284,7 @@ int radio_send_burst(const void *pkts, int count, uint8_t len,
     if (len > 32) len = 32;
 
     const uint8_t *base = (const uint8_t *)pkts;
+    g_stream_n = 0;   /* the previous burst ended with an empty FIFO */
 
     for (int r = 0; count > 0 && r <= g_repeats; r++)
         for (int i = 0; i < count; i++)
