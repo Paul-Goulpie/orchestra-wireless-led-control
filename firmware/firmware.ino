@@ -159,6 +159,7 @@ struct RadioStats {
     uint32_t frames_lost;    // estimated missed frames (frame_id gaps)
     uint32_t sync_rx;        // SYNC packets received
     uint32_t sync_fallback;  // pending frames shown without SYNC (timeout)
+    uint32_t rx_fifo_full;   // RX FIFO found full (3 payloads): packets may have been dropped
 };
 
 static RadioStats stats;
@@ -199,6 +200,7 @@ void stats_print() {
     Serial.print(sync_mode() ? F("  (sync mode)") : F("  (immediate)"));
     Serial.println();
     Serial.print(F("  sync_fallback  : ")); Serial.println(stats.sync_fallback);
+    Serial.print(F("  rx_fifo_full   : ")); Serial.println(stats.rx_fifo_full);
     Serial.println(F("============================"));
 }
 
@@ -406,6 +408,10 @@ void loop() {
     }
 
     // --- Drain radio FIFO ---
+    // A full RX FIFO means the loop was away long enough for the nRF24 to
+    // drop any further packet (3 payloads = ~4 ms at 250 kbps).
+    if (radio.rxFifoFull())
+        stats.rx_fifo_full++;
     {
         uint8_t pipe;
         while (radio.available(&pipe)) {
