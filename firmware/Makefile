@@ -9,6 +9,8 @@ PORT       ?= /dev/ttyUSB0
 BAUD       ?= 115200
 # Radio data rate in kbps: 250 | 1000 | 2000 (must match the gateway data_rate)
 RADIO_RATE_KBPS ?= 1000
+# Periodic statistics report on the serial port: 1 = on, 0 = off
+STATS ?= 1
 CLI        := arduino-cli
 OUTPUT_DIR := build
 
@@ -60,7 +62,7 @@ compile: check-cli
 	$(CLI) compile \
 		--fqbn $(FQBN) \
 		--output-dir $(OUTPUT_DIR) \
-		--build-property "build.extra_flags=-DSERIAL_TX_BUFFER_SIZE=256 -DRADIO_RATE_KBPS=$(RADIO_RATE_KBPS)" \
+		--build-property "build.extra_flags=-DSERIAL_TX_BUFFER_SIZE=256 -DRADIO_RATE_KBPS=$(RADIO_RATE_KBPS) -DSTATS_ENABLED=$(STATS)" \
 		--clean \
 		$(SKETCH)
 
@@ -100,6 +102,7 @@ help:
 	@echo "  PORT=$(PORT)   serial port"
 	@echo "  BAUD=$(BAUD)      serial baud rate"
 	@echo "  RADIO_RATE_KBPS=$(RADIO_RATE_KBPS)  radio data rate: 250 | 1000 | 2000 (match the gateway)"
+	@echo "  STATS=$(STATS)          periodic statistics report: 1 = on, 0 = off"
 	@echo ""
 	@echo "Example:"
 	@echo "  make flash PORT=/dev/ttyUSB0"

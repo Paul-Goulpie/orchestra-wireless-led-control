@@ -1,6 +1,6 @@
 /**
  * Orchestra Wireless LED Control — Node Firmware
- * Version 2.4.0
+ * Version 2.5.0
  *
  * Hardware : RF-Nano (ATmega328P + NRF24L01+)
  * LEDs     : WS2812B x10 per node
@@ -28,7 +28,7 @@
 //  Identity
 // ============================================================
 #define APP_NAME    "Orchestra-Node"
-#define APP_VERSION "2.4.0"
+#define APP_VERSION "2.5.0"
 
 // ============================================================
 //  Pin assignments  (RF-Nano: CE=D10, CSN=D9, SPI=D11-13)
@@ -100,14 +100,17 @@ static const uint8_t SYNC_MAGIC[4] = { 'S', 'Y', 'N', 'C' };
 // ============================================================
 #define RX_TIMEOUT_MS   2000UL
 #define STATS_INTERVAL  10000UL
+#ifndef STATS_ENABLED
+#define STATS_ENABLED   1       // periodic statistics report (make STATS=0 to disable)
+#endif
 #define TEST_CHASE_MS   100UL
 #define TEST_HUE_STEP   32      // hue increment per lap (256 = full wheel)
 #define TEST_TAIL_FADE  160     // tail fade per step (255 = no tail, lower = longer)
 #define SYNC_MODE_MS    3000UL  // sync mode stays on this long after the last SYNC
                                 // (the gateway sends a keepalive SYNC every second)
 // Show a pending frame anyway if no SYNC comes. Must exceed the longest
-// gateway burst: 60 nodes x 2 copies + 3 SYNC = 123 packets, i.e. ~40 ms at
-// 1 Mbps and ~162 ms at 250 kbps.
+// gateway burst: 60 nodes x 2 copies + 3 SYNC = 123 packets, i.e. ~44 ms at
+// 1 Mbps and ~175 ms at 250 kbps.
 #if RADIO_RATE_KBPS == 250
 #define SYNC_FALLBACK_MS 400UL
 #else
@@ -168,8 +171,8 @@ void stats_reset() {
     memset(&stats, 0, sizeof(stats));
 }
 
-static void print_uptime() {
-    uint32_t s  = millis() / 1000UL;
+static void print_uptime(uint32_t ms) {
+    uint32_t s  = ms / 1000UL;
     uint32_t m  = s / 60; s %= 60;
     uint32_t h  = m / 60; m %= 60;
     if (h < 10) Serial.print('0'); Serial.print(h); Serial.print(':');
@@ -177,31 +180,53 @@ static void print_uptime() {
     if (s < 10) Serial.print('0'); Serial.print(s);
 }
 
-void stats_print() {
-    uint32_t total_for_us = stats.rx_accepted
-                          + stats.rx_duplicate
-                          + stats.rx_late;
-    Serial.println(F("============================"));
-    Serial.print(F("  " APP_NAME " v" APP_VERSION));
-    Serial.print(F("  uptime: ")); print_uptime(); Serial.println();
-    Serial.print(F("  addr: "));    Serial.print(my_address);
-    Serial.print(F("  mode: "));    Serial.print(test_mode ? F("TEST") : F("normal"));
-    Serial.print(F("  ch: "));      Serial.print(RADIO_CHANNEL);
-    Serial.print(F("  rate: "));    Serial.println(F(RADIO_RATE_STR));
-    Serial.println(F("----------------------------"));
-    Serial.print(F("  rx_total       : ")); Serial.println(stats.rx_total);
-    Serial.print(F("  rx_wrong_addr  : ")); Serial.println(stats.rx_wrong_addr);
-    Serial.print(F("  rx_for_us      : ")); Serial.println(total_for_us);
-    Serial.print(F("    accepted      : ")); Serial.println(stats.rx_accepted);
-    Serial.print(F("    duplicate     : ")); Serial.println(stats.rx_duplicate);
-    Serial.print(F("    late          : ")); Serial.println(stats.rx_late);
-    Serial.print(F("  frames_lost    : ")); Serial.println(stats.frames_lost);
-    Serial.print(F("  sync_rx        : ")); Serial.print(stats.sync_rx);
-    Serial.print(sync_mode() ? F("  (sync mode)") : F("  (immediate)"));
-    Serial.println();
-    Serial.print(F("  sync_fallback  : ")); Serial.println(stats.sync_fallback);
-    Serial.print(F("  rx_fifo_full   : ")); Serial.println(stats.rx_fifo_full);
-    Serial.println(F("============================"));
+// Statistics are printed one line per loop() pass, and only when the serial
+// TX buffer has room for the whole line: printing never blocks. A blocking
+// print of the ~450-character report stalled the loop for ~12 ms, long
+// enough for the 3-payload radio RX FIFO to overflow (rx_fifo_full).
+#define STATS_LINE_MAX  64      // longest report line, with margin
+#define STATS_IDLE      0xFF
+
+static RadioStats stats_snap;             // values frozen at report start
+static uint32_t   stats_snap_ms;
+static bool       stats_snap_sync;
+static uint8_t    stats_line = STATS_IDLE;
+
+void stats_begin() {
+    stats_snap      = stats;
+    stats_snap_ms   = millis();
+    stats_snap_sync = sync_mode();
+    stats_line      = 0;
+}
+
+void stats_step() {
+    if (stats_line == STATS_IDLE || Serial.availableForWrite() < STATS_LINE_MAX)
+        return;
+    const RadioStats &st = stats_snap;
+    switch (stats_line++) {
+    case 0:  Serial.println(F("============================")); break;
+    case 1:  Serial.print(F("  " APP_NAME " v" APP_VERSION "  uptime: "));
+             print_uptime(stats_snap_ms); Serial.println(); break;
+    case 2:  Serial.print(F("  addr: "));    Serial.print(my_address);
+             Serial.print(F("  mode: "));    Serial.print(test_mode ? F("TEST") : F("normal"));
+             Serial.print(F("  ch: "));      Serial.print(RADIO_CHANNEL);
+             Serial.println(F("  rate: " RADIO_RATE_STR)); break;
+    case 3:  Serial.println(F("----------------------------")); break;
+    case 4:  Serial.print(F("  rx_total       : ")); Serial.println(st.rx_total); break;
+    case 5:  Serial.print(F("  rx_wrong_addr  : ")); Serial.println(st.rx_wrong_addr); break;
+    case 6:  Serial.print(F("  rx_for_us      : "));
+             Serial.println(st.rx_accepted + st.rx_duplicate + st.rx_late); break;
+    case 7:  Serial.print(F("    accepted      : ")); Serial.println(st.rx_accepted); break;
+    case 8:  Serial.print(F("    duplicate     : ")); Serial.println(st.rx_duplicate); break;
+    case 9:  Serial.print(F("    late          : ")); Serial.println(st.rx_late); break;
+    case 10: Serial.print(F("  frames_lost    : ")); Serial.println(st.frames_lost); break;
+    case 11: Serial.print(F("  sync_rx        : ")); Serial.print(st.sync_rx);
+             Serial.println(stats_snap_sync ? F("  (sync mode)") : F("  (immediate)")); break;
+    case 12: Serial.print(F("  sync_fallback  : ")); Serial.println(st.sync_fallback); break;
+    case 13: Serial.print(F("  rx_fifo_full   : ")); Serial.println(st.rx_fifo_full); break;
+    case 14: Serial.println(F("============================")); break;
+    default: stats_line = STATS_IDLE; break;
+    }
 }
 
 // ============================================================
@@ -436,9 +461,13 @@ void loop() {
     }
 
 check_stats:
+    ;   // label target, the block below may be compiled out (STATS=0)
     // --- Stats every 10 s ---
+#if STATS_ENABLED
     if (millis() - last_stats_ts >= STATS_INTERVAL) {
-        stats_print();
+        stats_begin();
         last_stats_ts = millis();
     }
+    stats_step();
+#endif
 }
