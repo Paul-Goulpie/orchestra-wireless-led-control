@@ -81,6 +81,7 @@ def generate(num_musicians: int) -> dict:
         "network": {
             "sacn_timeout_ms":     2000,
             "refresh_interval_ms": 1000,
+            "coalesce_ms":         2,
         },
         "universes": universes,
         "nodes":     nodes,

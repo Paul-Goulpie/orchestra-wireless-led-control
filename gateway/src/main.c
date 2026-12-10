@@ -15,6 +15,11 @@
  * Each node is re-sent unchanged once every refresh_interval_ms (tracked per
  * node with last_tx_ns), so that a node that missed a packet catches up.
  *
+ * Frame coalescing: a controller sends its universes one after the other
+ * (QLC+: 4 universes within ~0.5 ms). After the first change, the main thread
+ * waits coalesce_ms before building the burst, so that a whole frame (e.g. a
+ * global flash) leaves in one burst instead of being split across two.
+ *
  * Source-loss timeout is delegated entirely to the sACN library via
  * sacn_receiver_set_expired_wait(); on_source_lost() handles the blackout.
  */
@@ -50,6 +55,7 @@ typedef struct {
     pthread_mutex_t mutex;
     pthread_cond_t  cond;     /* signalled on new data or source loss */
     int             pending;  /* a node is dirty or has a blackout to send */
+    int64_t         pending_since_ns; /* when pending last went 0 -> 1 */
 } gw_ctx_t;
 
 /* CLOCK_MONOTONIC time in nanoseconds */
@@ -95,6 +101,8 @@ static void on_universe_data(uint16_t        universe_id,
 
     /* Wake the main thread only if there is something new to transmit */
     if (changed) {
+        if (!gw->pending)
+            gw->pending_since_ns = now_ns();
         gw->pending = 1;
         pthread_cond_signal(&gw->cond);
     }
@@ -118,6 +126,8 @@ static void on_source_lost(uint16_t universe_id, void *ctx)
         nd->dirty       = false;
         nd->off_pending = true;   /* only this universe's nodes go dark */
     }
+    if (!gw->pending)
+        gw->pending_since_ns = now_ns();
     gw->pending = 1;
 
     pthread_cond_signal(&gw->cond);
@@ -364,6 +374,7 @@ int main(int argc, char *argv[])
     node_packet_v1_t tx_queue[CONFIG_MAX_NODES];
     int64_t          tx_since[CONFIG_MAX_NODES];  /* dirty_since_ns, 0 = refresh/off */
     const int64_t    refresh_ns   = (int64_t)cfg.refresh_interval_ms * 1000000LL;
+    const int64_t    coalesce_ns  = (int64_t)cfg.coalesce_ms * 1000000LL;
     const int64_t    stats_ivl_ns = (int64_t)stats_ivl * 1000000000LL;
     int64_t          stats_ref    = now_ns();
 
@@ -389,6 +400,20 @@ int main(int argc, char *argv[])
                 /* Spurious wake-ups are harmless: the state is re-evaluated */
                 pthread_cond_timedwait(&gw.cond, &gw.mutex, &abs_ts);
             }
+        }
+
+        /* Frame coalescing: let the rest of the controller frame arrive.
+         * Changes that waited during the previous burst are already older
+         * than the window and go out at once. */
+        while (gw.pending && g_running && coalesce_ns > 0) {
+            int64_t until = gw.pending_since_ns + coalesce_ns;
+            if (now_ns() >= until)
+                break;
+            struct timespec abs_ts = {
+                .tv_sec  = (time_t)(until / 1000000000LL),
+                .tv_nsec = (long)(until % 1000000000LL),
+            };
+            pthread_cond_timedwait(&gw.cond, &gw.mutex, &abs_ts);
         }
 
         if (!g_running) {

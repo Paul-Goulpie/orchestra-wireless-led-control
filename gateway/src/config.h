@@ -21,6 +21,9 @@ typedef struct {
     /* Network */
     uint32_t sacn_timeout_ms;
     uint32_t refresh_interval_ms;
+    uint32_t coalesce_ms;        /* wait after the first changed universe so
+                                    that a whole controller frame goes out in
+                                    one burst (0 = disabled) */
 
     /* Nodes */
     int          num_nodes;

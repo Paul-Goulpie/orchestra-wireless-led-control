@@ -43,6 +43,7 @@ static void set_defaults(app_config_t *cfg)
     cfg->radio.irq_pin          = -1;
     cfg->sacn_timeout_ms        = 2000;
     cfg->refresh_interval_ms    = 1000;
+    cfg->coalesce_ms            = 2;
 }
 
 /* -----------------------------------------------------------------------
@@ -104,6 +105,9 @@ static int parse_json(const char *json_str, app_config_t *cfg)
         if ((item = cJSON_GetObjectItemCaseSensitive(net, "refresh_interval_ms")) &&
             cJSON_IsNumber(item))
             cfg->refresh_interval_ms = (uint32_t)item->valuedouble;
+        if ((item = cJSON_GetObjectItemCaseSensitive(net, "coalesce_ms")) &&
+            cJSON_IsNumber(item) && item->valuedouble >= 0)
+            cfg->coalesce_ms = (uint32_t)item->valuedouble;
     }
 
     /* --- universes --- */
@@ -244,8 +248,8 @@ void config_print(const app_config_t *cfg)
              cfg->radio.spi_device, cfg->radio.spi_speed_hz,
              cfg->radio.ce_pin, cfg->radio.channel,
              rate_str, cfg->radio.repeat_count);
-    LOG_INFO("  Network: sacn_timeout=%ums refresh=%ums",
-             cfg->sacn_timeout_ms, cfg->refresh_interval_ms);
+    LOG_INFO("  Network: sacn_timeout=%ums refresh=%ums coalesce=%ums",
+             cfg->sacn_timeout_ms, cfg->refresh_interval_ms, cfg->coalesce_ms);
     LOG_INFO("  Universes (%d):", cfg->num_universes);
     for (int i = 0; i < cfg->num_universes; i++) {
         const universe_cfg_t *u = &cfg->universes[i];

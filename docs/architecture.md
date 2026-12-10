@@ -226,7 +226,8 @@ JSON file with three sections:
   },
   "network": {
     "sacn_timeout_ms":     2000,         // silence → blackout threshold
-    "refresh_interval_ms": 1000          // periodic re-send interval
+    "refresh_interval_ms": 1000,         // periodic re-send interval
+    "coalesce_ms":         2             // wait for the rest of a controller frame (0 = off)
   },
   "universes": [
     { "name": "universe_1", "id": 1, "multicast": "239.255.0.1", "port": 5568 }
@@ -261,7 +262,10 @@ Use QLC+ to map fixtures to the appropriate universe/start-channel.
 ### Sending strategy
 
 1. **Differential**: when a sACN packet arrives and changes a node's RGB
-   state, that node is immediately transmitted via radio.
+   state, that node is transmitted via radio. The gateway waits
+   `coalesce_ms` (default 2 ms) after the first change so that all universes
+   of the same controller frame (QLC+ sends its 4 universes within ~0.5 ms)
+   leave in a single burst: a global flash reaches every node in one pass.
 2. **Refresh**: every `refresh_interval_ms` (default 1 s), all nodes that
    have been initialised but have no pending update are re-sent to
    compensate for any missed radio frames.
