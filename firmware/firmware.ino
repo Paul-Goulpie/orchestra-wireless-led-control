@@ -1,6 +1,6 @@
 /**
  * Orchestra Wireless LED Control — Node Firmware
- * Version 2.0.0
+ * Version 2.1.0
  *
  * Hardware : RF-Nano (ATmega328P + NRF24L01+)
  * LEDs     : WS2812B x10 per node
@@ -24,7 +24,7 @@
 //  Identity
 // ============================================================
 #define APP_NAME    "Orchestra-Node"
-#define APP_VERSION "2.0.0"
+#define APP_VERSION "2.1.0"
 
 // ============================================================
 //  Pin assignments  (RF-Nano: CE=D10, CSN=D9, SPI=D11-13)
