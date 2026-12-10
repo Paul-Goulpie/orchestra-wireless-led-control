@@ -37,6 +37,7 @@ typedef struct {
     bool     initialized;         /* received at least one valid sACN packet */
     bool     off_pending;         /* blackout packet to send (source lost) */
     int64_t  last_tx_ns;          /* CLOCK_MONOTONIC time of last transmission */
+    int64_t  dirty_since_ns;      /* CLOCK_MONOTONIC time the pending change arrived */
 } node_state_t;
 
 /*

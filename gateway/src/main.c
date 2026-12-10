@@ -82,6 +82,8 @@ static void on_universe_data(uint16_t        universe_id,
         if (nd->universe_id != universe_id) continue;
         matched++;
         if (node_apply_dmx(nd, dmx, slot_start, slot_count)) {
+            if (!nd->dirty)
+                nd->dirty_since_ns = now_ns();
             nd->dirty       = true;
             nd->off_pending = false;
             changed         = 1;
@@ -336,6 +338,7 @@ int main(int argc, char *argv[])
      */
 
     node_packet_v1_t tx_queue[CONFIG_MAX_NODES];
+    int64_t          tx_since[CONFIG_MAX_NODES];  /* dirty_since_ns, 0 = refresh/off */
     const int64_t    refresh_ns   = (int64_t)cfg.refresh_interval_ms * 1000000LL;
     const int64_t    stats_ivl_ns = (int64_t)stats_ivl * 1000000000LL;
     int64_t          stats_ref    = now_ns();
@@ -376,10 +379,12 @@ int main(int argc, char *argv[])
 
         for (int i = 0; i < cfg.num_nodes; i++) {
             node_state_t *nd = &cfg.nodes[i];
+            tx_since[tx_count] = 0;
             if (nd->off_pending) {
                 node_build_off_packet(nd, &tx_queue[tx_count++]);
                 nd->off_pending = false;
             } else if (nd->dirty) {
+                tx_since[tx_count] = nd->dirty_since_ns;
                 node_build_packet(nd, &tx_queue[tx_count++]);
                 nd->dirty = false;
             } else if (nd->initialized && now - nd->last_tx_ns >= refresh_ns) {
@@ -394,11 +399,19 @@ int main(int argc, char *argv[])
         pthread_mutex_unlock(&gw.mutex);
 
         /* --- Transmit (outside lock — radio TX can take several ms) --- */
+        int64_t burst_start = now_ns();
         for (int i = 0; i < tx_count; i++)
             send_packet(&tx_queue[i], dry_run);
+        now = now_ns();
 
         /* --- Statistics --- */
-        now = now_ns();
+        if (tx_count > 0) {
+            int repeats = (cfg.radio.repeat_count > 0) ? cfg.radio.repeat_count : 0;
+            stats_burst((uint64_t)tx_count * (uint64_t)(1 + repeats), now - burst_start);
+            for (int i = 0; i < tx_count; i++)
+                if (tx_since[i])
+                    stats_latency(now - tx_since[i]);
+        }
         if (now - stats_ref >= stats_ivl_ns) {
             stats_ref = now;
             stats_print();

@@ -15,6 +15,16 @@ typedef struct {
     uint64_t radio_tx_failed;     /* radio TX failures */
     uint64_t radio_refresh_total; /* refresh packets sent */
 
+    /* Timing, reset at each stats_print() (main thread only) */
+    uint64_t burst_count;         /* TX bursts (one per main loop wake-up) */
+    uint64_t burst_pkts;          /* radio packets in those bursts (repeats included) */
+    int64_t  burst_ns_sum;
+    int64_t  burst_ns_max;
+    uint64_t lat_count;           /* node updates measured */
+    int64_t  lat_ns_sum;          /* DMX change received -> burst on air */
+    int64_t  lat_ns_min;
+    int64_t  lat_ns_max;
+
     time_t start_time;
 } stats_t;
 
@@ -22,5 +32,11 @@ extern stats_t g_stats;
 
 void stats_init(void);
 void stats_print(void);
+
+/* Record a TX burst of `pkts` radio packets that took `dur_ns`. */
+void stats_burst(uint64_t pkts, int64_t dur_ns);
+
+/* Record the latency between a DMX change and the end of its TX burst. */
+void stats_latency(int64_t lat_ns);
 
 #endif /* STATS_H */

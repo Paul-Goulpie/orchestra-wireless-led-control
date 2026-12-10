@@ -5,10 +5,39 @@
 
 stats_t g_stats;
 
+static void stats_reset_timing(void)
+{
+    g_stats.burst_count  = 0;
+    g_stats.burst_pkts   = 0;
+    g_stats.burst_ns_sum = 0;
+    g_stats.burst_ns_max = 0;
+    g_stats.lat_count    = 0;
+    g_stats.lat_ns_sum   = 0;
+    g_stats.lat_ns_min   = INT64_MAX;
+    g_stats.lat_ns_max   = 0;
+}
+
 void stats_init(void)
 {
     memset(&g_stats, 0, sizeof(g_stats));
+    stats_reset_timing();
     g_stats.start_time = time(NULL);
+}
+
+void stats_burst(uint64_t pkts, int64_t dur_ns)
+{
+    g_stats.burst_count++;
+    g_stats.burst_pkts   += pkts;
+    g_stats.burst_ns_sum += dur_ns;
+    if (dur_ns > g_stats.burst_ns_max) g_stats.burst_ns_max = dur_ns;
+}
+
+void stats_latency(int64_t lat_ns)
+{
+    g_stats.lat_count++;
+    g_stats.lat_ns_sum += lat_ns;
+    if (lat_ns < g_stats.lat_ns_min) g_stats.lat_ns_min = lat_ns;
+    if (lat_ns > g_stats.lat_ns_max) g_stats.lat_ns_max = lat_ns;
 }
 
 void stats_print(void)
@@ -25,5 +54,24 @@ void stats_print(void)
     LOG_INFO("  Radio TX total     : %" PRIu64, g_stats.radio_tx_total);
     LOG_INFO("  Radio TX failures  : %" PRIu64, g_stats.radio_tx_failed);
     LOG_INFO("  Radio refresh sent : %" PRIu64, g_stats.radio_refresh_total);
+
+    /* Timing since the previous print */
+    if (g_stats.burst_count && g_stats.burst_pkts) {
+        LOG_INFO("  TX bursts          : %" PRIu64 " (avg %.1f pkt, avg %.2f ms, max %.2f ms)",
+                 g_stats.burst_count,
+                 (double)g_stats.burst_pkts / (double)g_stats.burst_count,
+                 (double)g_stats.burst_ns_sum / (double)g_stats.burst_count / 1e6,
+                 (double)g_stats.burst_ns_max / 1e6);
+        LOG_INFO("  Time per radio pkt : %.0f us",
+                 (double)g_stats.burst_ns_sum / (double)g_stats.burst_pkts / 1e3);
+    }
+    if (g_stats.lat_count) {
+        LOG_INFO("  Latency DMX->air   : min %.2f / avg %.2f / max %.2f ms (%" PRIu64 " updates)",
+                 (double)g_stats.lat_ns_min / 1e6,
+                 (double)g_stats.lat_ns_sum / (double)g_stats.lat_count / 1e6,
+                 (double)g_stats.lat_ns_max / 1e6,
+                 g_stats.lat_count);
+    }
     LOG_INFO("=========================================");
+    stats_reset_timing();
 }
