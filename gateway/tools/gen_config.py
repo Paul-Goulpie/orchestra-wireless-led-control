@@ -77,6 +77,7 @@ def generate(num_musicians: int) -> dict:
             "data_rate":    "1mbps",
             "repeat_count": 1,
             "irq_pin":      70,
+            "sync_count":   3,
         },
         "network": {
             "sacn_timeout_ms":     2000,

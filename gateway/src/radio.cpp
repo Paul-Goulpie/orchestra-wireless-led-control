@@ -216,37 +216,51 @@ int radio_init(const radio_config_t *cfg)
     const char *rate_str = (cfg->data_rate == RADIO_RATE_250KBPS) ? "250kbps" :
                            (cfg->data_rate == RADIO_RATE_2MBPS)   ? "2mbps"   : "1mbps";
 
-    LOG_INFO("Radio OK — chip=%s channel=%u rate=%s CE=%u IRQ=%s SPI=%s repeat=%d",
+    LOG_INFO("Radio OK — chip=%s channel=%u rate=%s CE=%u IRQ=%s SPI=%s repeat=%d sync=%d",
              g_radio->isPVariant() ? "nRF24L01+" : "nRF24L01",
              cfg->channel, rate_str, cfg->ce_pin,
              g_irq_fd >= 0 ? "enabled" : "disabled (blocking)",
-             cfg->spi_device, g_repeats);
+             cfg->spi_device, g_repeats, cfg->sync_count);
 
     return 0;
 }
 
-int radio_send_burst(const void *pkts, int count, uint8_t len)
+/* Load one payload into the TX FIFO (CE stays HIGH). */
+static bool load_packet(const void *pkt, uint8_t len)
 {
-    if (!g_radio || !pkts || count <= 0) return -1;
+    if (g_irq_fd >= 0) {
+        /* Sleep on IRQ until a FIFO slot is free, then load without
+         * blocking (writeFast only spins while the FIFO is full). */
+        if (!wait_tx_fifo(false))
+            return false;
+        g_radio->writeFast(pkt, len);
+        return true;
+    }
+    if (!g_radio->writeFast(pkt, len)) {
+        g_radio->flush_tx();
+        return false;
+    }
+    return true;
+}
+
+int radio_send_burst(const void *pkts, int count, uint8_t len,
+                     const void *trailer, int trailer_count)
+{
+    if (!g_radio || count < 0 || (count > 0 && !pkts)) return -1;
+    if (!trailer) trailer_count = 0;
+    if (count == 0 && trailer_count <= 0) return 0;
     if (len > 32) len = 32;
 
     const uint8_t *base = (const uint8_t *)pkts;
 
-    for (int r = 0; r <= g_repeats; r++) {
-        for (int i = 0; i < count; i++) {
-            const uint8_t *pkt = base + (size_t)i * len;
-            if (g_irq_fd >= 0) {
-                /* Sleep on IRQ until a FIFO slot is free, then load without
-                 * blocking (writeFast only spins while the FIFO is full). */
-                if (!wait_tx_fifo(false))
-                    return -1;
-                g_radio->writeFast(pkt, len);
-            } else if (!g_radio->writeFast(pkt, len)) {
-                g_radio->flush_tx();
+    for (int r = 0; count > 0 && r <= g_repeats; r++)
+        for (int i = 0; i < count; i++)
+            if (!load_packet(base + (size_t)i * len, len))
                 return -1;
-            }
-        }
-    }
+
+    for (int i = 0; i < trailer_count; i++)
+        if (!load_packet(trailer, len))
+            return -1;
 
     /* Wait for the last packets to leave the FIFO */
     if (g_irq_fd >= 0)
@@ -256,7 +270,7 @@ int radio_send_burst(const void *pkts, int count, uint8_t len)
 
 int radio_send(const void *data, uint8_t len)
 {
-    return radio_send_burst(data, 1, len);
+    return radio_send_burst(data, 1, len, NULL, 0);
 }
 
 void radio_close(void)

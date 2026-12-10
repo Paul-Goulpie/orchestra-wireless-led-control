@@ -15,6 +15,13 @@
  * Each node is re-sent unchanged once every refresh_interval_ms (tracked per
  * node with last_tx_ns), so that a node that missed a packet catches up.
  *
+ * Display sync: every burst ends with cfg.radio.sync_count copies of a
+ * broadcast SYNC packet. Nodes that have seen a SYNC recently keep the frame
+ * they received pending and show it on the SYNC, so that all nodes of a
+ * burst change at the same time. A lone SYNC is sent as a keepalive when
+ * the radio has been idle for SYNC_KEEPALIVE_NS, so that nodes stay in sync
+ * mode. Nodes that never see a SYNC (old gateway) show frames immediately.
+ *
  * Frame coalescing: a controller sends its universes one after the other
  * (QLC+: 4 universes within ~0.5 ms). After the first change, the main thread
  * waits coalesce_ms before building the burst, so that a whole frame (e.g. a
@@ -45,6 +52,9 @@
 #define APP_NAME    "orchgateway"
 #define APP_VERSION "1.2.0"
 #define DEFAULT_CFG "/etc/orchgateway.json"
+
+/* Max radio silence before a keepalive SYNC (nodes leave sync mode after 3 s) */
+#define SYNC_KEEPALIVE_NS 1000000000LL
 
 /* -----------------------------------------------------------------------
  * Shared state between sACN callback thread and main thread
@@ -216,21 +226,27 @@ static void print_help(const char *prog)
  * Transmit a burst of packets (or log them in dry-run mode)
  * --------------------------------------------------------------------- */
 
-static void send_burst(const node_packet_v1_t *pkts, int count, int dry_run)
+/* `sync` (may be NULL) is sent `sync_count` times after the node packets */
+static void send_burst(const node_packet_v1_t *pkts, int count,
+                       const node_packet_v1_t *sync, int sync_count, int dry_run)
 {
-    g_stats.radio_tx_total += (uint64_t)count;
+    if (!sync) sync_count = 0;
+    g_stats.radio_tx_total   += (uint64_t)count;
+    g_stats.radio_sync_total += (uint64_t)(sync_count > 0 ? 1 : 0);
     if (dry_run) {
         for (int i = 0; i < count; i++)
             LOG_INFO("[dry-run] TX node %-2u  R=%3u G=%3u B=%3u  frame=%u",
                      pkts[i].dst_addr, pkts[i].rgb[0], pkts[i].rgb[1],
                      pkts[i].rgb[2], pkts[i].frame_id);
+        if (sync_count > 0)
+            LOG_INFO("[dry-run] TX SYNC seq=%u x%d", sync->frame_id, sync_count);
         return;
     }
-    if (radio_send_burst(pkts, count, sizeof(*pkts)) != 0) {
+    if (radio_send_burst(pkts, count, sizeof(node_packet_v1_t), sync, sync_count) != 0) {
         g_stats.radio_tx_failed++;
         LOG_WARN("TX burst failed (%d packet(s))", count);
     } else {
-        LOG_DEBUG("TX burst of %d packet(s)", count);
+        LOG_DEBUG("TX burst of %d packet(s) + %d SYNC", count, sync_count);
     }
 }
 
@@ -378,6 +394,11 @@ int main(int argc, char *argv[])
     const int64_t    stats_ivl_ns = (int64_t)stats_ivl * 1000000000LL;
     int64_t          stats_ref    = now_ns();
 
+    const int        sync_count   = cfg.radio.sync_count > 0 ? cfg.radio.sync_count : 0;
+    node_packet_v1_t sync_pkt;
+    uint8_t          sync_seq     = 0;
+    int64_t          last_sync_ns = 0;   /* 0: send a keepalive right away */
+
     while (g_running) {
 
         pthread_mutex_lock(&gw.mutex);
@@ -392,6 +413,8 @@ int main(int argc, char *argv[])
                 if (nd->initialized && nd->last_tx_ns + refresh_ns < deadline)
                     deadline = nd->last_tx_ns + refresh_ns;
             }
+            if (sync_count && last_sync_ns + SYNC_KEEPALIVE_NS < deadline)
+                deadline = last_sync_ns + SYNC_KEEPALIVE_NS;
             if (deadline > now) {
                 struct timespec abs_ts = {
                     .tv_sec  = (time_t)(deadline / 1000000000LL),
@@ -448,15 +471,26 @@ int main(int argc, char *argv[])
         pthread_mutex_unlock(&gw.mutex);
 
         /* --- Transmit (outside lock — radio TX can take several ms) --- */
+        /* Every burst ends with SYNC; an idle radio gets a keepalive SYNC */
+        int with_sync = sync_count &&
+                        (tx_count > 0 || now - last_sync_ns >= SYNC_KEEPALIVE_NS);
+        if (with_sync)
+            node_build_sync_packet(++sync_seq, &sync_pkt);
+
         int64_t burst_start = now_ns();
-        if (tx_count > 0)
-            send_burst(tx_queue, tx_count, dry_run);
+        if (tx_count > 0 || with_sync) {
+            send_burst(tx_queue, tx_count, with_sync ? &sync_pkt : NULL,
+                       sync_count, dry_run);
+            if (with_sync)
+                last_sync_ns = now_ns();
+        }
         now = now_ns();
 
         /* --- Statistics --- */
         if (tx_count > 0) {
             int repeats = (cfg.radio.repeat_count > 0) ? cfg.radio.repeat_count : 0;
-            stats_burst((uint64_t)tx_count * (uint64_t)(1 + repeats), now - burst_start);
+            stats_burst((uint64_t)tx_count * (uint64_t)(1 + repeats) +
+                        (uint64_t)(with_sync ? sync_count : 0), now - burst_start);
             for (int i = 0; i < tx_count; i++)
                 if (tx_since[i])
                     stats_latency(now - tx_since[i]);
@@ -474,7 +508,9 @@ int main(int argc, char *argv[])
         node_packet_v1_t off[CONFIG_MAX_NODES];
         for (int i = 0; i < cfg.num_nodes; i++)
             node_build_off_packet(&cfg.nodes[i], &off[i]);
-        radio_send_burst(off, cfg.num_nodes, sizeof(off[0]));
+        node_packet_v1_t sync;
+        node_build_sync_packet(++sync_seq, &sync);
+        radio_send_burst(off, cfg.num_nodes, sizeof(off[0]), &sync, sync_count);
     }
 
     sacn_recv_deinit();

@@ -96,6 +96,34 @@ struct __attribute__((packed)) node_packet_v1 {
 - **rgb[30]** — raw RGB values; `rgb[i*3]` = R, `rgb[i*3+1]` = G,
   `rgb[i*3+2]` = B for LED `i`.
 
+### Display sync packet
+
+Same 32-byte payload, broadcast to every node:
+
+```
+[ 0xFF | seq | 'S' 'Y' 'N' 'C' | 0 × 26 ]
+```
+
+The gateway sends `sync_count` copies (default 3) at the end of every burst,
+and a lone one when the radio has been idle for 1 s (keepalive).
+
+Node behaviour (firmware ≥ 2.2.0):
+
+| State | New frame for this node |
+|---|---|
+| SYNC received less than 3 s ago (sync mode) | kept pending, shown on the next SYNC: every node of the burst changes at the same time |
+| no SYNC for 150 ms after the frame (all copies lost) | shown anyway (`sync_fallback`) |
+| no SYNC for 3 s, or never (gateway < 1.3.0) | shown immediately (previous behaviour) |
+
+Without sync, a node shows its frame as soon as it is received: on a
+60-node global change the last node lights up ~19 ms after the first. With
+sync, the spread is reduced to the SYNC propagation (well under 1 ms); every
+node shows the frame at the end of the burst (+1 ms for the SYNC copies).
+
+Compatibility: firmware < 2.2.0 ignores SYNC (`0xFF` is not a node address,
+counted in `rx_wrong_addr`); `sync_count: 0` disables sync on the gateway.
+Nodes at address 0 stay silent.
+
 ---
 
 ## frame_id logic
@@ -106,11 +134,15 @@ retransmission or a late-arriving packet (common in ISM-band environments).
 ```
 diff = (int8_t)(received.frame_id - last_frame_id)   // signed wrap arithmetic
 
-diff == 0  →  duplicate      (discard, count rx_duplicate)
-diff  < 0  →  late / reorder (discard, count rx_late)
-diff  > 1  →  gap detected   (accept, frames_lost += diff - 1)
-diff == 1  →  normal next    (accept)
+diff == 0       →  duplicate      (discard, count rx_duplicate)
+-4 <= diff < 0  →  late / reorder (discard, count rx_late)
+diff < -4       →  gateway restarted, counter reset (accept, resync)
+1 < diff <= 64  →  gap detected   (accept, frames_lost += diff - 1)
+diff == 1       →  normal next    (accept)
 ```
+
+An RX timeout also resets the tracking: the next frame is accepted whatever
+its `frame_id`.
 
 ---
 
@@ -125,6 +157,8 @@ diff == 1  →  normal next    (accept)
     duplicate     : same frame_id as previous
     late          : frame_id older than previous
   frames_lost    : estimated missed frames (frame_id gaps)
+  sync_rx        : SYNC packets received  (sync mode | immediate)
+  sync_fallback  : pending frames shown without SYNC (timeout)
 ----------------------------
 ```
 
@@ -222,7 +256,8 @@ JSON file with three sections:
     "ce_pin":       25,                  // GPIO BCM pin for NRF24 CE
     "channel":      76,                  // RF channel (0-125)
     "data_rate":    "1mbps",             // "250kbps" | "1mbps" | "2mbps"
-    "repeat_count": 1                    // extra TX repetitions per packet
+    "repeat_count": 1,                   // extra TX repetitions per packet
+    "sync_count":   3                    // SYNC copies after each burst (0 = no display sync)
   },
   "network": {
     "sacn_timeout_ms":     2000,         // silence → blackout threshold
@@ -280,7 +315,8 @@ Use QLC+ to map fixtures to the appropriate universe/start-channel.
 | Auto-ACK | Disabled (broadcast) |
 | PA level | MAX |
 | Payload | 32 bytes fixed |
-| Repeats | 1 + `repeat_count` sends per packet |
+| Repeats | 1 + `repeat_count` sends per packet, interleaved |
+| Display sync | `sync_count` SYNC packets after each burst |
 
 ### Statistics (logged every 30 s)
 

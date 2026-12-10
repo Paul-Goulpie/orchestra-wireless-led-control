@@ -51,3 +51,11 @@ void node_build_off_packet(node_state_t *node, node_packet_v1_t *pkt)
     pkt->frame_id = node->frame_id;
     memset(pkt->rgb, 0, NODE_CHANNELS);
 }
+
+void node_build_sync_packet(uint8_t seq, node_packet_v1_t *pkt)
+{
+    memset(pkt, 0, sizeof(*pkt));
+    pkt->dst_addr = NODE_SYNC_ADDR;
+    pkt->frame_id = seq;
+    memcpy(pkt->rgb, NODE_SYNC_MAGIC, 4);
+}

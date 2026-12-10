@@ -24,6 +24,15 @@ _Static_assert(sizeof(node_packet_v1_t) == NODE_PACKET_SIZE,
                "node_packet_v1_t size must be 32 bytes");
 #endif
 
+/*
+ * Display sync packet (broadcast): nodes keep a received frame pending and
+ * show it when the SYNC that ends the burst arrives, so that every node
+ * changes at the same time. Layout: dst_addr = NODE_SYNC_ADDR,
+ * frame_id = wrapping sync sequence, rgb[0..3] = "SYNC", rest zero.
+ */
+#define NODE_SYNC_ADDR   0xFF
+#define NODE_SYNC_MAGIC  "SYNC"
+
 typedef struct {
     char     name[64];
     uint8_t  address;        /* 1-63 */
@@ -59,5 +68,8 @@ void node_build_packet(node_state_t *node, node_packet_v1_t *pkt);
 
 /* Build an all-off (blackout) radio packet. */
 void node_build_off_packet(node_state_t *node, node_packet_v1_t *pkt);
+
+/* Build a display sync packet with sequence number `seq`. */
+void node_build_sync_packet(uint8_t seq, node_packet_v1_t *pkt);
 
 #endif /* NODE_H */

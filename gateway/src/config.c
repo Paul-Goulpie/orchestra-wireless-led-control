@@ -41,6 +41,7 @@ static void set_defaults(app_config_t *cfg)
     cfg->radio.data_rate        = RADIO_RATE_1MBPS;
     cfg->radio.repeat_count     = 1;
     cfg->radio.irq_pin          = -1;
+    cfg->radio.sync_count       = 3;
     cfg->sacn_timeout_ms        = 2000;
     cfg->refresh_interval_ms    = 1000;
     cfg->coalesce_ms            = 2;
@@ -84,6 +85,7 @@ static int parse_json(const char *json_str, app_config_t *cfg)
         GET_U8 ("channel",       cfg->radio.channel)
         GET_INT("repeat_count",  cfg->radio.repeat_count)
         GET_INT("irq_pin",       cfg->radio.irq_pin)
+        GET_INT("sync_count",    cfg->radio.sync_count)
 
         if ((item = cJSON_GetObjectItemCaseSensitive(radio, "data_rate")) &&
             cJSON_IsString(item))
@@ -244,10 +246,10 @@ void config_print(const app_config_t *cfg)
         (cfg->radio.data_rate == RADIO_RATE_2MBPS)   ? "2mbps"   : "1mbps";
 
     LOG_INFO("--- Configuration ---");
-    LOG_INFO("  Radio: spi=%s speed=%u ce=%u ch=%u rate=%s repeat=%d",
+    LOG_INFO("  Radio: spi=%s speed=%u ce=%u ch=%u rate=%s repeat=%d sync=%d",
              cfg->radio.spi_device, cfg->radio.spi_speed_hz,
              cfg->radio.ce_pin, cfg->radio.channel,
-             rate_str, cfg->radio.repeat_count);
+             rate_str, cfg->radio.repeat_count, cfg->radio.sync_count);
     LOG_INFO("  Network: sacn_timeout=%ums refresh=%ums coalesce=%ums",
              cfg->sacn_timeout_ms, cfg->refresh_interval_ms, cfg->coalesce_ms);
     LOG_INFO("  Universes (%d):", cfg->num_universes);

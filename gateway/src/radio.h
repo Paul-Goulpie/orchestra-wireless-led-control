@@ -18,6 +18,7 @@ typedef struct {
     uint8_t      channel;        /* RF channel 0-125 */
     radio_rate_t data_rate;
     int          repeat_count;   /* extra TX repetitions (0 = send once total) */
+    int          sync_count;     /* SYNC copies after each burst (0 = no display sync) */
 } radio_config_t;
 
 #ifdef __cplusplus
@@ -30,10 +31,13 @@ int radio_init(const radio_config_t *cfg);
 /*
  * Transmit `count` packets of `len` bytes stored contiguously at `pkts`,
  * streamed through the radio TX FIFO. The whole sequence is sent
- * (1 + repeat_count) times (repetitions interleaved, not back-to-back).
+ * (1 + repeat_count) times (repetitions interleaved, not back-to-back),
+ * then `trailer` (may be NULL) is sent `trailer_count` times.
+ * `count` may be 0 to send the trailer alone.
  * Returns 0 once every packet has left the radio, -1 on failure.
  */
-int radio_send_burst(const void *pkts, int count, uint8_t len);
+int radio_send_burst(const void *pkts, int count, uint8_t len,
+                     const void *trailer, int trailer_count);
 
 /* Transmit a single packet (see radio_send_burst). */
 int radio_send(const void *data, uint8_t len);
