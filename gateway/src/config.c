@@ -193,6 +193,16 @@ static int parse_json(const char *json_str, app_config_t *cfg)
                          ns->name);
                 ns->dmx_start = 1;
             }
+            /* The radio packet carries NODE_MAX_LEDS LEDs: a larger value
+             * would overflow the node RGB buffers. */
+            if (ns->num_leds < 1 || ns->num_leds > NODE_MAX_LEDS) {
+                LOG_WARN("Config: node '%s' num_leds=%u out of range 1-%d — clamped",
+                         ns->name, ns->num_leds, NODE_MAX_LEDS);
+                ns->num_leds = ns->num_leds < 1 ? 1 : NODE_MAX_LEDS;
+            }
+            if (ns->dmx_start + ns->num_leds * 3 - 1 > 512)
+                LOG_WARN("Config: node '%s' channels %u-%u exceed the 512-slot universe",
+                         ns->name, ns->dmx_start, ns->dmx_start + ns->num_leds * 3 - 1);
             cfg->num_nodes++;
         }
     }
