@@ -28,6 +28,7 @@
 #include <signal.h>
 #include <time.h>
 #include <pthread.h>
+#include <stdatomic.h>
 
 #include "config.h"
 #include "sacn.h"
@@ -127,20 +128,32 @@ static void on_source_lost(uint16_t universe_id, void *ctx)
  * Signal handling
  * --------------------------------------------------------------------- */
 
-static volatile int  g_running = 1;
-static pthread_cond_t *g_shutdown_cond = NULL; /* to interrupt cond_timedwait */
-static pthread_mutex_t *g_shutdown_mutex = NULL;
+/*
+ * SIGINT/SIGTERM are blocked in every thread and consumed by a dedicated
+ * thread with sigwait(): it runs in normal thread context, so it may lock the
+ * mutex and signal the condition variable (neither is async-signal-safe and
+ * must not be used from a signal handler).
+ */
 
-static void sig_handler(int sig)
+static atomic_int g_running = 1;
+
+static void *signal_thread(void *arg)
 {
-    (void)sig;
-    g_running = 0;
-    /* Wake the main thread if it is blocked in cond_timedwait */
-    if (g_shutdown_cond && g_shutdown_mutex) {
-        pthread_mutex_lock(g_shutdown_mutex);
-        pthread_cond_signal(g_shutdown_cond);
-        pthread_mutex_unlock(g_shutdown_mutex);
-    }
+    gw_ctx_t *gw = (gw_ctx_t *)arg;
+    sigset_t  set;
+    int       sig = 0;
+
+    sigemptyset(&set);
+    sigaddset(&set, SIGINT);
+    sigaddset(&set, SIGTERM);
+    sigwait(&set, &sig);
+
+    LOG_INFO("Signal %d received", sig);
+    pthread_mutex_lock(&gw->mutex);
+    atomic_store(&g_running, 0);
+    pthread_cond_signal(&gw->cond);   /* wake the main thread */
+    pthread_mutex_unlock(&gw->mutex);
+    return NULL;
 }
 
 /* -----------------------------------------------------------------------
@@ -295,9 +308,20 @@ int main(int argc, char *argv[])
     pthread_cond_init(&gw.cond, &cattr);
     pthread_condattr_destroy(&cattr);
 
-    /* Expose to signal handler */
-    g_shutdown_cond  = &gw.cond;
-    g_shutdown_mutex = &gw.mutex;
+    /* Block SIGINT/SIGTERM before any thread is created (the sACN library
+     * threads inherit the mask) and hand them to the signal thread. */
+    sigset_t sigs;
+    sigemptyset(&sigs);
+    sigaddset(&sigs, SIGINT);
+    sigaddset(&sigs, SIGTERM);
+    pthread_sigmask(SIG_BLOCK, &sigs, NULL);
+
+    pthread_t sig_tid;
+    if (pthread_create(&sig_tid, NULL, signal_thread, &gw) != 0) {
+        LOG_ERROR("Failed to create signal thread");
+        return 1;
+    }
+    pthread_detach(sig_tid);
 
     /* ---- Initialize sACN library ---- */
     if (sacn_recv_init(cfg.sacn_timeout_ms) != 0) {
@@ -324,9 +348,6 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    signal(SIGINT,  sig_handler);
-    signal(SIGTERM, sig_handler);
-
     LOG_INFO("Gateway running — %d node(s), %d universe(s). Ctrl-C to stop.",
              cfg.num_nodes, cfg.num_universes);
 
@@ -336,7 +357,7 @@ int main(int argc, char *argv[])
      *   - on_universe_data() signals changed DMX for at least one node
      *   - on_source_lost() signals a blackout for a universe
      *   - the earliest per-node refresh deadline is reached
-     *   - sig_handler() requests shutdown
+     *   - signal_thread() requests shutdown
      * The TX queue is built under the lock and transmitted outside it.
      */
 
@@ -350,7 +371,7 @@ int main(int argc, char *argv[])
 
         pthread_mutex_lock(&gw.mutex);
 
-        if (!gw.pending) {
+        if (!gw.pending && g_running) {
             /* Sleep until the next node is due for a refresh (at most one
              * refresh interval, which also paces the statistics output). */
             int64_t now      = now_ns();

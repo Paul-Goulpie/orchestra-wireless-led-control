@@ -3,12 +3,15 @@
 
 #include <stdint.h>
 #include <time.h>
+#include <stdatomic.h>
 
 typedef struct {
-    /* sACN / network */
-    uint64_t sacn_rx;             /* sACN packets received */
-    uint64_t sacn_skipped;        /* sACN packets skipped (no matching node) */
-    uint64_t net_timeout_count;   /* number of sACN timeout events */
+    /* sACN / network — written by the sACN thread, read by the main thread */
+    _Atomic uint64_t sacn_rx;           /* sACN packets received */
+    _Atomic uint64_t sacn_skipped;      /* sACN packets skipped (no matching node) */
+    _Atomic uint64_t net_timeout_count; /* number of sACN timeout events */
+
+    /* Everything below is only touched by the main thread */
 
     /* Radio TX */
     uint64_t radio_tx_total;      /* node packets transmitted (repeats excluded) */

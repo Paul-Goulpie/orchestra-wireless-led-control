@@ -48,9 +48,9 @@ void stats_print(void)
     int s = (int)(uptime % 60);
 
     LOG_INFO("=== Statistics (uptime %02d:%02d:%02d) ===", h, m, s);
-    LOG_INFO("  sACN rx            : %" PRIu64, g_stats.sacn_rx);
-    LOG_INFO("  sACN skipped       : %" PRIu64, g_stats.sacn_skipped);
-    LOG_INFO("  Network timeouts   : %" PRIu64, g_stats.net_timeout_count);
+    LOG_INFO("  sACN rx            : %" PRIu64, atomic_load(&g_stats.sacn_rx));
+    LOG_INFO("  sACN skipped       : %" PRIu64, atomic_load(&g_stats.sacn_skipped));
+    LOG_INFO("  Network timeouts   : %" PRIu64, atomic_load(&g_stats.net_timeout_count));
     LOG_INFO("  Radio TX total     : %" PRIu64, g_stats.radio_tx_total);
     LOG_INFO("  Radio TX bursts KO : %" PRIu64, g_stats.radio_tx_failed);
     LOG_INFO("  Radio refresh sent : %" PRIu64, g_stats.radio_refresh_total);
