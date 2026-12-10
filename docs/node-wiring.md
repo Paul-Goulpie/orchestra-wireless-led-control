@@ -124,11 +124,18 @@ resistor, but it is good practice.
 |------|---------|
 | RF-Nano + NRF24L01+ (RX) | ~30 – 40 mA |
 | WS2812B quiescent (per LED, even when off) | ~0.5 – 1 mA |
-| WS2812B full white (per LED) | ~60 mA |
-| 10 LEDs full white (DMX 255, firmware ≥ 2.4.0: no brightness cap) | **~600 mA** |
-| 10 LEDs full white, DMX ~200 (≈ 78 %) | ~470 mA |
+| WS2812B full white (per LED), datasheet worst case | ~60 mA |
+| WS2812B full white (per LED), measured on this strip | **~32 – 38 mA** |
+| 10 LEDs full white (DMX 255, firmware ≥ 2.4.0: no brightness cap) | **~0.35 A** measured (0.6 A worst case) |
 | Uncut 144-LED strip, idle | ~70 – 140 mA |
-| Uncut 144-LED strip, full white | **~8.6 A** |
+| Uncut 144-LED strip, full white | ~5 A extrapolated (8.6 A worst case) |
+
+Bench measurement (firmware 2.4.0, QLC+ full white 255 on the 10 node LEDs,
+uncut 144-LED strip, RF-Nano also on the lab supply): **0.481 A at 5 V**.
+Minus the RF-Nano (~35 mA) and the 134 idle LEDs (~70 – 130 mA), the 10 lit
+LEDs draw ~0.32 – 0.38 A. Size a node supply (battery, 5 V converter) for
+**~0.5 A** with margin; full white is the worst case, a single saturated
+colour draws about a third of it.
 
 USB 2.0 delivers 500 mA at most: powering the strip from the RF-Nano `5V`
 pin is only acceptable for the test chase or moderate colors. Full white on
