@@ -9,6 +9,9 @@ Patterns:
   static  every slot at --level, never changes (exercises the refresh path)
   change  every slot changes on every frame (worst case: all nodes dirty)
   chase   a colour chase moving one node per frame (realistic light show)
+  flash   all slots toggle between 0 and --level every --flash-period seconds
+          (global flash: every node changes in the same frame, radio idle
+          in between)
 
 Run it against universes the production controller does not use, e.g. with a
 gateway test config remapped to universes 11-14:
@@ -52,7 +55,9 @@ def e131_packet(cid, name, universe, seq, slots, priority=100):
     return root + framing + dmp
 
 
-def frame_slots(pattern, frame, universe_index, level):
+def frame_slots(pattern, frame, universe_index, level, flash_frames=1):
+    if pattern == "flash":
+        return bytes([level if (frame // flash_frames) % 2 else 0]) * 512
     if pattern == "static":
         return bytes([level]) * 512
     if pattern == "change":
@@ -71,9 +76,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--universes", default="11-14", help="e.g. 1-4 or 11,12 (default 11-14)")
-    ap.add_argument("--pattern", choices=("static", "change", "chase"), default="change")
+    ap.add_argument("--pattern", choices=("static", "change", "chase", "flash"), default="change")
     ap.add_argument("--rate", type=float, default=44.0, help="frames per second (default 44)")
     ap.add_argument("--level", type=int, default=32, help="slot level for static/chase")
+    ap.add_argument("--flash-period", type=float, default=0.5,
+                    help="seconds between two flash toggles (default 0.5)")
     ap.add_argument("--duration", type=float, default=0, help="seconds, 0 = forever")
     ap.add_argument("--iface", default="", help="source IPv4 address for multicast")
     args = ap.parse_args()
@@ -87,6 +94,7 @@ def main():
 
     cid = uuid.uuid4().bytes
     period = 1.0 / args.rate
+    flash_frames = max(1, round(args.flash_period * args.rate))
     start = next_t = time.monotonic()
     frame = 0
     print(f"sACN bench: universes {universes}, pattern {args.pattern}, {args.rate} fps")
@@ -94,7 +102,8 @@ def main():
         while not args.duration or time.monotonic() - start < args.duration:
             for idx, uni in enumerate(universes):
                 pkt = e131_packet(cid, "sacn-bench", uni, frame,
-                                  frame_slots(args.pattern, frame, idx, args.level))
+                                  frame_slots(args.pattern, frame, idx, args.level,
+                                              flash_frames))
                 sock.sendto(pkt, (f"239.255.{uni >> 8}.{uni & 0xFF}", PORT))
             frame += 1
             next_t += period
