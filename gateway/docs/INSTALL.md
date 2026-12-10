@@ -50,6 +50,18 @@ make
 
 Binary is placed in `gateway/build/orchgateway`.
 
+### Build modes
+
+| Command | Flags | Output |
+|---|---|---|
+| `make` (= `BUILD=release`) | `-O2 -DNDEBUG`, no debug info, unused sections dropped, stripped | `build/orchgateway` |
+| `make BUILD=debug` | `-O0 -g3` (gdb) | `build/debug/orchgateway` |
+| `make BUILD=profile` | `-O2 -g -fno-omit-frame-pointer`, not stripped (perf) | `build/profile/orchgateway` |
+
+`MCPU=<cpu>` adds `-mcpu=<cpu>` (e.g. `MCPU=native` when building on the
+target). Aarch64 cross builds default to `MCPU=cortex-a53` (RPi 3B and
+Orange Pi Zero 3).
+
 ---
 
 ## Cross-compile (from x86 host to aarch64)
@@ -67,7 +79,8 @@ make CROSS_PREFIX=aarch64-linux-gnu- CROSS_DEPS=cross/aarch64-linux-gnu
 ```
 
 The binary is placed in `gateway/build/aarch64-linux-gnu/orchgateway`
-(native and cross objects are kept apart). RF24, sACN, EtcPal, cJSON,
+(native and cross objects are kept apart; `BUILD=debug|profile` builds go to
+a `debug/` or `profile/` sub-directory). RF24, sACN, EtcPal, cJSON,
 libstdc++ and libgcc are linked statically: the binary only depends on the
 target's glibc, so **nothing has to be installed on the target**.
 

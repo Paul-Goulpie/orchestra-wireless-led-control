@@ -2,8 +2,30 @@ APP      := orchgateway
 CC       := gcc
 CXX      := g++
 
-CFLAGS   := -Wall -Wextra -O0 -std=c11 -D_POSIX_C_SOURCE=200809L -g3
-CXXFLAGS := -Wall -Wextra -O0 -std=c++14 -g3
+# Build mode:
+#   release (default)  -O2, no debug info, unused sections dropped, stripped
+#   debug              -O0 -g3, for gdb
+#   profile            -O2 -g with frame pointers, not stripped, for perf
+BUILD ?= release
+
+# CPU tuning, e.g. MCPU=cortex-a53 (RPi 3B / Orange Pi Zero 3) or MCPU=native
+# when building on the target. Defaults to cortex-a53 for aarch64 cross builds.
+MCPU ?=
+
+WARN_FLAGS := -Wall -Wextra
+
+ifeq ($(BUILD),release)
+    OPT_FLAGS  := -O2 -DNDEBUG -g0 -ffunction-sections -fdata-sections
+    LD_OPT     := -Wl,--gc-sections -s
+else ifeq ($(BUILD),debug)
+    OPT_FLAGS  := -O0 -g3
+    LD_OPT     :=
+else ifeq ($(BUILD),profile)
+    OPT_FLAGS  := -O2 -g -fno-omit-frame-pointer
+    LD_OPT     :=
+else
+    $(error BUILD must be release, debug or profile)
+endif
 
 SRC_DIR   := src
 RES_DIR   := resources
@@ -12,6 +34,11 @@ BUILD_DIR := build
 # Resource: default config embedded as a C byte array
 RESOURCE_JSON := $(RES_DIR)/default_config.json
 RESOURCE_H    := $(SRC_DIR)/default_config_data.h
+
+# Non-release objects go to a sub-directory so modes never mix
+ifneq ($(BUILD),release)
+    BUILD_DIR := $(BUILD_DIR)/$(BUILD)
+endif
 
 # Source files
 SRCS_C   := $(wildcard $(SRC_DIR)/*.c)
@@ -29,11 +56,21 @@ ifdef CROSS_PREFIX
     CC  := $(CROSS_PREFIX)gcc
     CXX := $(CROSS_PREFIX)g++
     # Separate object directory so native and cross builds never mix
-    BUILD_DIR := $(BUILD_DIR)/$(patsubst %-,%,$(CROSS_PREFIX))
+    CROSS_TRIPLE := $(patsubst %-,%,$(CROSS_PREFIX))
+    BUILD_DIR := build/$(CROSS_TRIPLE)$(if $(filter-out release,$(BUILD)),/$(BUILD))
+    ifeq ($(CROSS_TRIPLE),aarch64-linux-gnu)
+        ifeq ($(MCPU),)
+            MCPU := cortex-a53
+        endif
+    endif
     OBJS := $(patsubst $(SRC_DIR)/%.c,  $(BUILD_DIR)/%.o, $(SRCS_C))  \
             $(patsubst $(SRC_DIR)/%.cpp, $(BUILD_DIR)/%.o, $(SRCS_CPP))
     DEPS := $(OBJS:.o=.d)
 endif
+
+CPU_FLAGS := $(if $(MCPU),-mcpu=$(MCPU))
+CFLAGS    := $(WARN_FLAGS) $(OPT_FLAGS) $(CPU_FLAGS) -std=c11 -D_POSIX_C_SOURCE=200809L
+CXXFLAGS  := $(WARN_FLAGS) $(OPT_FLAGS) $(CPU_FLAGS) -std=c++14
 
 # ---- Library paths -----------------------------------------------------------
 
@@ -125,7 +162,7 @@ $(BUILD_DIR)/$(APP): $(OBJS)
 	       -L$(SACN_LIB) -lsACN -lEtcPal \
 	       $(RF24_LIBS) \
 	       $(CJSON_LIBS) \
-	       -lpthread -lm -lrt $(LDFLAGS_EXTRA) \
+	       -lpthread -lm -lrt $(LDFLAGS_EXTRA) $(LD_OPT) \
 	       -o $@
 	@echo "Built: $@"
 
@@ -153,3 +190,5 @@ help:
 	@echo "Cross-compile: ./tools/build-cross-deps.sh  (once)"
 	@echo "               make CROSS_PREFIX=aarch64-linux-gnu- CROSS_DEPS=cross/aarch64-linux-gnu"
 	@echo "Custom CC:     make CC=gcc-12 CXX=g++-12"
+	@echo "Build mode:    make BUILD=release|debug|profile   (default: release)"
+	@echo "CPU tuning:    make MCPU=native   (cortex-a53 by default for aarch64 cross)"
