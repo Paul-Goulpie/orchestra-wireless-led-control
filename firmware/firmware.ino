@@ -95,6 +95,11 @@ unsigned long last_stats_ts  = 0;
 uint8_t  last_frame_id = 0;
 bool     first_frame   = true;
 
+// A frame_id at most this far behind the last one is a late packet; further
+// back means the gateway restarted (counter reset) and we resynchronise.
+// Packets are never reordered on a single radio link, so the window is small.
+#define LATE_WINDOW     4
+
 // ============================================================
 //  Radio statistics
 // ============================================================
@@ -213,12 +218,13 @@ void handle_packet(const node_packet_v1 &pkt) {
             stats.rx_duplicate++;
             return;
         }
-        if (diff < 0) {
+        if (diff < 0 && diff >= -LATE_WINDOW) {
             stats.rx_late++;
             return;
         }
+        // diff < -LATE_WINDOW → gateway restarted: accept and resync
         // diff > 1 → missed frames
-        if (diff > 1) {
+        if (diff > 1 && diff <= 64) {
             stats.frames_lost += (uint32_t)(diff - 1);
         }
     }
@@ -336,6 +342,7 @@ void loop() {
     if (leds_on && (millis() - last_valid_rx > RX_TIMEOUT_MS)) {
         Serial.println(F("[INFO] RX timeout — blanking LEDs"));
         leds_blank();
+        first_frame = true;   // accept any frame_id on the next packet
     }
 
 check_stats:
