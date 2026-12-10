@@ -38,7 +38,7 @@
 #include "log.h"
 
 #define APP_NAME    "orchgateway"
-#define APP_VERSION "1.0.0"
+#define APP_VERSION "1.1.0"
 #define DEFAULT_CFG "/etc/orchgateway.json"
 
 /* -----------------------------------------------------------------------
