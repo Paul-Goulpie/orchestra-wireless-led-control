@@ -1,6 +1,6 @@
 /**
  * Orchestra Wireless LED Control — Node Firmware
- * Version 2.3.0
+ * Version 2.4.0
  *
  * Hardware : RF-Nano (ATmega328P + NRF24L01+)
  * LEDs     : WS2812B x10 per node
@@ -28,7 +28,7 @@
 //  Identity
 // ============================================================
 #define APP_NAME    "Orchestra-Node"
-#define APP_VERSION "2.3.0"
+#define APP_VERSION "2.4.0"
 
 // ============================================================
 //  Pin assignments  (RF-Nano: CE=D10, CSN=D9, SPI=D11-13)
@@ -353,7 +353,6 @@ void setup() {
     Serial.print(F("Test mode    : ")); Serial.println(test_mode ? F("ON") : F("OFF"));
 
     FastLED.addLeds<LED_TYPE, PIN_LED_DATA, COLOR_ORDER>(leds, NUM_LEDS);
-    FastLED.setBrightness(200);
     leds_blank();
 
     if (!radio_init()) {

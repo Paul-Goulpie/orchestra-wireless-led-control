@@ -125,8 +125,8 @@ resistor, but it is good practice.
 | RF-Nano + NRF24L01+ (RX) | ~30 – 40 mA |
 | WS2812B quiescent (per LED, even when off) | ~0.5 – 1 mA |
 | WS2812B full white (per LED) | ~60 mA |
-| 10 LEDs full white, brightness 255 | **~600 mA** |
-| 10 LEDs full white, brightness 200 (firmware default) | ~470 mA |
+| 10 LEDs full white (DMX 255, firmware ≥ 2.4.0: no brightness cap) | **~600 mA** |
+| 10 LEDs full white, DMX ~200 (≈ 78 %) | ~470 mA |
 | Uncut 144-LED strip, idle | ~70 – 140 mA |
 | Uncut 144-LED strip, full white | **~8.6 A** |
 
