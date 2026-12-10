@@ -7,6 +7,8 @@ SKETCH     := .
 FQBN       := arduino:avr:nano:cpu=atmega328
 PORT       ?= /dev/ttyUSB0
 BAUD       ?= 115200
+# Radio data rate in kbps: 250 | 1000 | 2000 (must match the gateway data_rate)
+RADIO_RATE_KBPS ?= 1000
 CLI        := arduino-cli
 OUTPUT_DIR := build
 
@@ -58,7 +60,7 @@ compile: check-cli
 	$(CLI) compile \
 		--fqbn $(FQBN) \
 		--output-dir $(OUTPUT_DIR) \
-		--build-property "build.extra_flags=-DSERIAL_TX_BUFFER_SIZE=256" \
+		--build-property "build.extra_flags=-DSERIAL_TX_BUFFER_SIZE=256 -DRADIO_RATE_KBPS=$(RADIO_RATE_KBPS)" \
 		--clean \
 		$(SKETCH)
 
@@ -67,6 +69,7 @@ upload: check-cli
 	$(CLI) upload \
 		--fqbn $(FQBN) \
 		--port $(PORT) \
+		--input-dir $(OUTPUT_DIR) \
 		$(SKETCH)
 
 ## Compile + upload in one step
@@ -96,6 +99,7 @@ help:
 	@echo "Variables:"
 	@echo "  PORT=$(PORT)   serial port"
 	@echo "  BAUD=$(BAUD)      serial baud rate"
+	@echo "  RADIO_RATE_KBPS=$(RADIO_RATE_KBPS)  radio data rate: 250 | 1000 | 2000 (match the gateway)"
 	@echo ""
 	@echo "Example:"
 	@echo "  make flash PORT=/dev/ttyUSB0"

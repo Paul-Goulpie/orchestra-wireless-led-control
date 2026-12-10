@@ -1,6 +1,6 @@
 /**
  * Orchestra Wireless LED Control — Node Firmware
- * Version 2.2.0
+ * Version 2.3.0
  *
  * Hardware : RF-Nano (ATmega328P + NRF24L01+)
  * LEDs     : WS2812B x10 per node
@@ -28,7 +28,7 @@
 //  Identity
 // ============================================================
 #define APP_NAME    "Orchestra-Node"
-#define APP_VERSION "2.2.0"
+#define APP_VERSION "2.3.0"
 
 // ============================================================
 //  Pin assignments  (RF-Nano: CE=D10, CSN=D9, SPI=D11-13)
@@ -61,6 +61,25 @@ static const uint64_t PIPE_ADDR      = 0xE8E8F0F0E1LL;
 #define RADIO_CHANNEL                  76
 #define RADIO_PAYLOAD_SIZE             32   // == sizeof(node_packet_v1)
 
+// Data rate, set at build time (make RADIO_RATE_KBPS=250|1000|2000); must
+// match the gateway "data_rate". 250 kbps gives more range but every packet
+// takes ~1.3 ms on air instead of ~0.33 ms.
+#ifndef RADIO_RATE_KBPS
+#define RADIO_RATE_KBPS 1000
+#endif
+#if RADIO_RATE_KBPS == 250
+  #define RADIO_DATA_RATE  RF24_250KBPS
+  #define RADIO_RATE_STR   "250 kbps"
+#elif RADIO_RATE_KBPS == 2000
+  #define RADIO_DATA_RATE  RF24_2MBPS
+  #define RADIO_RATE_STR   "2 Mbps"
+#elif RADIO_RATE_KBPS == 1000
+  #define RADIO_DATA_RATE  RF24_1MBPS
+  #define RADIO_RATE_STR   "1 Mbps"
+#else
+  #error "RADIO_RATE_KBPS must be 250, 1000 or 2000"
+#endif
+
 // ============================================================
 //  Packet structure  (must be exactly RADIO_PAYLOAD_SIZE bytes)
 // ============================================================
@@ -86,8 +105,14 @@ static const uint8_t SYNC_MAGIC[4] = { 'S', 'Y', 'N', 'C' };
 #define TEST_TAIL_FADE  160     // tail fade per step (255 = no tail, lower = longer)
 #define SYNC_MODE_MS    3000UL  // sync mode stays on this long after the last SYNC
                                 // (the gateway sends a keepalive SYNC every second)
-#define SYNC_FALLBACK_MS 150UL  // show a pending frame anyway if no SYNC comes
-                                // (must exceed the longest gateway burst)
+// Show a pending frame anyway if no SYNC comes. Must exceed the longest
+// gateway burst: 60 nodes x 2 copies + 3 SYNC = 123 packets, i.e. ~40 ms at
+// 1 Mbps and ~162 ms at 250 kbps.
+#if RADIO_RATE_KBPS == 250
+#define SYNC_FALLBACK_MS 400UL
+#else
+#define SYNC_FALLBACK_MS 150UL
+#endif
 
 // ============================================================
 //  Globals
@@ -160,7 +185,8 @@ void stats_print() {
     Serial.print(F("  uptime: ")); print_uptime(); Serial.println();
     Serial.print(F("  addr: "));    Serial.print(my_address);
     Serial.print(F("  mode: "));    Serial.print(test_mode ? F("TEST") : F("normal"));
-    Serial.print(F("  ch: "));      Serial.println(RADIO_CHANNEL);
+    Serial.print(F("  ch: "));      Serial.print(RADIO_CHANNEL);
+    Serial.print(F("  rate: "));    Serial.println(F(RADIO_RATE_STR));
     Serial.println(F("----------------------------"));
     Serial.print(F("  rx_total       : ")); Serial.println(stats.rx_total);
     Serial.print(F("  rx_wrong_addr  : ")); Serial.println(stats.rx_wrong_addr);
@@ -294,7 +320,7 @@ void handle_packet(const node_packet_v1 &pkt) {
 bool radio_init() {
     if (!radio.begin()) return false;
     radio.setPALevel(RF24_PA_LOW);
-    radio.setDataRate(RF24_1MBPS);
+    radio.setDataRate(RADIO_DATA_RATE);
     radio.setChannel(RADIO_CHANNEL);
     radio.setAutoAck(false);                  // broadcast, no ACK
     radio.setPayloadSize(RADIO_PAYLOAD_SIZE);
@@ -341,7 +367,7 @@ void setup() {
         }
     }
 
-    Serial.print(F("Radio OK — 1 Mbps, ch "));
+    Serial.print(F("Radio OK — " RADIO_RATE_STR ", ch "));
     Serial.println(RADIO_CHANNEL);
 
     stats_reset();
