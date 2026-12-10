@@ -104,7 +104,52 @@ and `/dev/gpiochip0`).
 
 ---
 
-## Install
+## Debian package (recommended)
+
+Build the package on the host (after `tools/build-cross-deps.sh`, see above):
+
+```bash
+cd gateway
+make deb CROSS_PREFIX=aarch64-linux-gnu- CROSS_DEPS=cross/aarch64-linux-gnu
+# → build/aarch64-linux-gnu/orchgateway_<version>_arm64.deb
+```
+
+A native `make deb` on the target works too (architecture from
+`dpkg --print-architecture`). The version comes from `APP_VERSION` in
+`src/main.c`, the maintainer from git `user.name`/`user.email`
+(override with `DEB_MAINTAINER="Name <mail>"`).
+
+Install on the target:
+
+```bash
+scp build/aarch64-linux-gnu/orchgateway_*_arm64.deb <user>@<target>:/tmp/
+ssh <user>@<target> sudo apt install /tmp/orchgateway_*_arm64.deb
+```
+
+| Path | Content |
+|---|---|
+| `/usr/bin/orchgateway` | gateway binary (only depends on glibc) |
+| `/usr/lib/systemd/system/orchgateway.service` | service, enabled and started on install |
+| `/etc/orchgateway.json` | created on first install if absent (CE/IRQ set to GPIO25/GPIO24 on a Raspberry Pi), never overwritten |
+| `/usr/share/orchgateway/` | default config, `tools/nrf24-check.py`, `tools/sacn-bench.py` |
+
+- Upgrade: install the newer `.deb`; the service is restarted, the config kept.
+- `sudo apt remove orchgateway`: stops and disables the service, keeps the config.
+- `sudo apt purge orchgateway`: also deletes `/etc/orchgateway.json`.
+
+If the gateway was previously installed with `make install`, remove that copy
+first, otherwise `/etc/systemd/system/orchgateway.service` shadows the
+packaged unit:
+
+```bash
+sudo systemctl disable --now orchgateway
+sudo rm /etc/systemd/system/orchgateway.service /usr/local/bin/orchgateway
+sudo systemctl daemon-reload
+```
+
+---
+
+## Install with make (without package)
 
 ```bash
 sudo make install

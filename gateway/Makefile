@@ -102,7 +102,7 @@ endif
 
 # --------------------------------------------------------------------------
 
-.PHONY: all clean install check-deps help
+.PHONY: all clean install deb check-deps help
 
 all: check-deps $(BUILD_DIR)/$(APP)
 
@@ -176,6 +176,22 @@ install: $(BUILD_DIR)/$(APP)
 	systemctl daemon-reload
 	@echo "Installed $(APP). Enable with: systemctl enable --now $(APP)"
 
+# ---- Debian package ----------------------------------------------------------
+# make deb [CROSS_PREFIX=... CROSS_DEPS=...]  →  $(BUILD_DIR)/orchgateway_<ver>_<arch>.deb
+
+ifdef CROSS_PREFIX
+    DEB_ARCH ?= $(or $(if $(filter aarch64-%,$(CROSS_TRIPLE)),arm64), \
+                     $(if $(filter arm-%hf,$(CROSS_TRIPLE)),armhf), \
+                     $(if $(filter x86_64-%,$(CROSS_TRIPLE)),amd64))
+else
+    DEB_ARCH ?= $(shell dpkg --print-architecture 2>/dev/null)
+endif
+
+deb: all
+	@test -n "$(DEB_ARCH)" || { echo "ERROR: set DEB_ARCH (arm64, armhf...)"; exit 1; }
+	@test "$(BUILD)" = release || echo "WARNING: packaging a $(BUILD) build"
+	OBJDUMP=$(CROSS_PREFIX)objdump tools/build-deb.sh $(BUILD_DIR)/$(APP) $(DEB_ARCH) $(BUILD_DIR)
+
 # ---- Misc --------------------------------------------------------------------
 
 clean:
@@ -185,6 +201,7 @@ help:
 	@echo "Targets:"
 	@echo "  all        Build $(APP) (default)"
 	@echo "  install    Install binary, config and systemd service"
+	@echo "  deb        Build a Debian package (build/.../orchgateway_<ver>_<arch>.deb)"
 	@echo "  clean      Remove build artefacts"
 	@echo ""
 	@echo "Cross-compile: ./tools/build-cross-deps.sh  (once)"
