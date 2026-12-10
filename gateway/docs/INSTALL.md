@@ -139,3 +139,59 @@ sudo usermod -aG spi,gpio <username>
 ```
 
 See `docs/spi-wiring.md` for SPI wiring and overlay configuration.
+
+---
+
+## Performance
+
+### Statistics
+
+With `-s <seconds>` the gateway prints, for each interval:
+
+| Line | Meaning |
+|---|---|
+| `TX bursts` | one burst per main loop wake-up: count, average size in radio packets (repeats included), average/max duration |
+| `Time per radio pkt` | burst time divided by packets; the floor is the on-air time (~324 µs at 1 Mbps, ~165 µs at 2 Mbps for 32-byte payloads) |
+| `Latency DMX->air` | from the arrival of a DMX change to the end of the burst carrying it |
+
+### Benchmark without QLC+
+
+`tools/sacn-bench.py` sends sACN patterns on chosen universes. Run the
+gateway with a copy of its config remapped to universes the show controller
+does not use (e.g. 11-14), then:
+
+```bash
+./tools/sacn-bench.py --universes 11-14 --pattern change --rate 44 --duration 10
+```
+
+Reference (RPi 3B, 60 nodes, 1 Mbps, `repeat_count` 1):
+
+| Pattern | Burst | Time / pkt | Latency avg / max |
+|---|---|---|---|
+| `static` (refresh only, 1 s) | 60 pkt, 19 ms | 329 µs | — |
+| `change` (all nodes, 44 fps) | 119 pkt, 38.6 ms | 324 µs | 66 / 78 ms |
+| `chase` (one node per frame) | 7 pkt, 2.7 ms | 378 µs | 4.2 / 6.0 ms |
+
+Each node receives every packet (broadcast pipe); the RF-Nano firmware keeps
+up with back-to-back packets (~3100 pkt/s, no frame lost).
+
+### Scheduling and CPU frequency
+
+The systemd unit runs the gateway with `SCHED_FIFO` priority 40 (below the
+kernel's threaded IRQ handlers), so bursts stay on time when the board is
+busy. The radio path is bound by on-air time, not CPU: the `ondemand`
+governor is fine. To remove frequency ramp-up jitter anyway:
+
+```bash
+echo performance | sudo tee /sys/devices/system/cpu/cpufreq/policy0/scaling_governor
+```
+
+### Profiling
+
+```bash
+make BUILD=profile CROSS_PREFIX=aarch64-linux-gnu- CROSS_DEPS=cross/aarch64-linux-gnu
+# on the target (packages: linux-perf, strace, sysstat)
+pidstat -t -w -p $(pgrep -x orchgateway) 1     # CPU and context switches per thread
+sudo strace -c -f -p $(pgrep -x orchgateway)   # syscall count per type
+sudo perf record -g -p $(pgrep -x orchgateway) -- sleep 10 && sudo perf report
+```
