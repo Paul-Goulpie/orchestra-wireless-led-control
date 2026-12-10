@@ -1,12 +1,16 @@
 /**
  * Orchestra Wireless LED Control — Node Firmware
- * Version 2.1.0
+ * Version 2.2.0
  *
  * Hardware : RF-Nano (ATmega328P + NRF24L01+)
  * LEDs     : WS2812B x10 per node
  *
  * Protocol : node_packet_v1  —  32-byte unicast radio frame
  *   [ dst_addr(1) | frame_id(1) | rgb[30] ]
+ * Display sync : broadcast packet ending each gateway burst
+ *   [ 0xFF | seq(1) | 'S' 'Y' 'N' 'C' | 0... ]
+ *   While SYNC packets are being received, a new frame is kept pending and
+ *   shown on the next SYNC, so that all nodes change at the same time.
  *
  * Radio CRC handles integrity — no software CRC needed.
  *
@@ -24,7 +28,7 @@
 //  Identity
 // ============================================================
 #define APP_NAME    "Orchestra-Node"
-#define APP_VERSION "2.1.0"
+#define APP_VERSION "2.2.0"
 
 // ============================================================
 //  Pin assignments  (RF-Nano: CE=D10, CSN=D9, SPI=D11-13)
@@ -69,6 +73,9 @@ struct __attribute__((packed)) node_packet_v1 {
 static_assert(sizeof(node_packet_v1) == RADIO_PAYLOAD_SIZE,
               "node_packet_v1 must be exactly 32 bytes");
 
+#define SYNC_ADDR       0xFF
+static const uint8_t SYNC_MAGIC[4] = { 'S', 'Y', 'N', 'C' };
+
 // ============================================================
 //  Timing
 // ============================================================
@@ -77,6 +84,10 @@ static_assert(sizeof(node_packet_v1) == RADIO_PAYLOAD_SIZE,
 #define TEST_CHASE_MS   100UL
 #define TEST_HUE_STEP   32      // hue increment per lap (256 = full wheel)
 #define TEST_TAIL_FADE  160     // tail fade per step (255 = no tail, lower = longer)
+#define SYNC_MODE_MS    3000UL  // sync mode stays on this long after the last SYNC
+                                // (the gateway sends a keepalive SYNC every second)
+#define SYNC_FALLBACK_MS 150UL  // show a pending frame anyway if no SYNC comes
+                                // (must exceed the longest gateway burst)
 
 // ============================================================
 //  Globals
@@ -100,6 +111,17 @@ bool     first_frame   = true;
 // Packets are never reordered on a single radio link, so the window is small.
 #define LATE_WINDOW     4
 
+// Display sync state
+uint8_t       pending_rgb[30];
+bool          pending        = false;   // frame received, waiting for SYNC
+unsigned long pending_since  = 0;
+bool          sync_seen      = false;
+unsigned long last_sync_ms   = 0;
+
+bool sync_mode() {
+    return sync_seen && (millis() - last_sync_ms < SYNC_MODE_MS);
+}
+
 // ============================================================
 //  Radio statistics
 // ============================================================
@@ -110,6 +132,8 @@ struct RadioStats {
     uint32_t rx_late;        // frame_id older than previous
     uint32_t rx_wrong_addr;  // dst_addr != my_address
     uint32_t frames_lost;    // estimated missed frames (frame_id gaps)
+    uint32_t sync_rx;        // SYNC packets received
+    uint32_t sync_fallback;  // pending frames shown without SYNC (timeout)
 };
 
 static RadioStats stats;
@@ -145,6 +169,10 @@ void stats_print() {
     Serial.print(F("    duplicate     : ")); Serial.println(stats.rx_duplicate);
     Serial.print(F("    late          : ")); Serial.println(stats.rx_late);
     Serial.print(F("  frames_lost    : ")); Serial.println(stats.frames_lost);
+    Serial.print(F("  sync_rx        : ")); Serial.print(stats.sync_rx);
+    Serial.print(sync_mode() ? F("  (sync mode)") : F("  (immediate)"));
+    Serial.println();
+    Serial.print(F("  sync_fallback  : ")); Serial.println(stats.sync_fallback);
     Serial.println(F("============================"));
 }
 
@@ -206,6 +234,19 @@ void do_test_chase() {
 void handle_packet(const node_packet_v1 &pkt) {
     stats.rx_total++;
 
+    // Display sync: show the pending frame now (all nodes at once)
+    if (pkt.dst_addr == SYNC_ADDR &&
+        memcmp(pkt.rgb, SYNC_MAGIC, sizeof(SYNC_MAGIC)) == 0) {
+        stats.sync_rx++;
+        sync_seen    = true;
+        last_sync_ms = millis();
+        if (pending) {
+            pending = false;
+            leds_apply(pending_rgb);
+        }
+        return;
+    }
+
     if (pkt.dst_addr != my_address || my_address == 0) {
         stats.rx_wrong_addr++;
         return;
@@ -234,7 +275,17 @@ void handle_packet(const node_packet_v1 &pkt) {
     stats.rx_accepted++;
     last_valid_rx = millis();
 
-    leds_apply(pkt.rgb);
+    if (sync_mode()) {
+        // Keep the latest frame; pending_since keeps the oldest arrival so
+        // that the fallback still fires if SYNC packets keep being lost.
+        memcpy(pending_rgb, pkt.rgb, sizeof(pending_rgb));
+        if (!pending) {
+            pending       = true;
+            pending_since = millis();
+        }
+    } else {
+        leds_apply(pkt.rgb);
+    }
 }
 
 // ============================================================
@@ -309,6 +360,7 @@ void loop() {
     if (new_addr != my_address) {
         my_address  = new_addr;
         first_frame = true;
+        pending     = false;
         stats_reset();
         Serial.print(F("[INFO] Address -> ")); Serial.println(my_address);
         leds_blank();
@@ -336,6 +388,13 @@ void loop() {
             radio.read(&pkt, RADIO_PAYLOAD_SIZE);
             handle_packet(pkt);
         }
+    }
+
+    // --- Display sync fallback: SYNC lost, show the pending frame anyway ---
+    if (pending && (millis() - pending_since > SYNC_FALLBACK_MS)) {
+        pending = false;
+        stats.sync_fallback++;
+        leds_apply(pending_rgb);
     }
 
     // --- RX timeout ---
