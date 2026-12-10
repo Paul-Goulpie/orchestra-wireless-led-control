@@ -8,8 +8,12 @@
  *   - sACN library thread  : receives UDP, calls on_universe_data / on_source_lost
  *   - main thread          : waits on pthread_cond_t, transmits radio packets
  *
- * The condition variable is signalled by the sACN callbacks so the main thread
- * wakes up immediately when new data is available — no polling, no fixed sleep.
+ * The condition variable is signalled by the sACN callbacks only when a node
+ * actually changed (QLC+ resends unchanged universes at ~50 Hz), so the main
+ * thread wakes up immediately on new data — no polling, no fixed sleep.
+ *
+ * Each node is re-sent unchanged once every refresh_interval_ms (tracked per
+ * node with last_tx_ns), so that a node that missed a packet catches up.
  *
  * Source-loss timeout is delegated entirely to the sACN library via
  * sacn_receiver_set_expired_wait(); on_source_lost() handles the blackout.
@@ -44,8 +48,16 @@ typedef struct {
     app_config_t   *cfg;
     pthread_mutex_t mutex;
     pthread_cond_t  cond;     /* signalled on new data or source loss */
-    int             blackout; /* set by on_source_lost, cleared after TX */
+    int             pending;  /* a node is dirty or has a blackout to send */
 } gw_ctx_t;
+
+/* CLOCK_MONOTONIC time in nanoseconds */
+static int64_t now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
 
 /* -----------------------------------------------------------------------
  * sACN callbacks  (called from the sACN library's internal thread)
@@ -63,18 +75,26 @@ static void on_universe_data(uint16_t        universe_id,
 
     g_stats.sacn_rx++;
     int matched = 0;
+    int changed = 0;
 
     for (int i = 0; i < gw->cfg->num_nodes; i++) {
         node_state_t *nd = &gw->cfg->nodes[i];
         if (nd->universe_id != universe_id) continue;
         matched++;
-        if (node_apply_dmx(nd, dmx, slot_start, slot_count))
-            nd->dirty = true;
+        if (node_apply_dmx(nd, dmx, slot_start, slot_count)) {
+            nd->dirty       = true;
+            nd->off_pending = false;
+            changed         = 1;
+        }
     }
     if (!matched)
         g_stats.sacn_skipped++;
 
-    pthread_cond_signal(&gw->cond); /* wake main thread immediately */
+    /* Wake the main thread only if there is something new to transmit */
+    if (changed) {
+        gw->pending = 1;
+        pthread_cond_signal(&gw->cond);
+    }
     pthread_mutex_unlock(&gw->mutex);
 }
 
@@ -93,8 +113,9 @@ static void on_source_lost(uint16_t universe_id, void *ctx)
         memset(nd->rgb, 0, NODE_CHANNELS);
         nd->initialized = false;
         nd->dirty       = false;
+        nd->off_pending = true;   /* only this universe's nodes go dark */
     }
-    gw->blackout = 1;
+    gw->pending = 1;
 
     pthread_cond_signal(&gw->cond);
     pthread_mutex_unlock(&gw->mutex);
@@ -167,15 +188,22 @@ static void print_help(const char *prog)
 }
 
 /* -----------------------------------------------------------------------
- * Absolute timespec helper for pthread_cond_timedwait (CLOCK_MONOTONIC)
+ * Transmit one packet (or log it in dry-run mode)
  * --------------------------------------------------------------------- */
 
-static void make_abs_timeout(struct timespec *ts, uint32_t offset_ms)
+static void send_packet(const node_packet_v1_t *pkt, int dry_run)
 {
-    clock_gettime(CLOCK_MONOTONIC, ts);
-    ts->tv_nsec += (long)offset_ms * 1000000L;
-    ts->tv_sec  += ts->tv_nsec / 1000000000L;
-    ts->tv_nsec %= 1000000000L;
+    g_stats.radio_tx_total++;
+    if (dry_run) {
+        LOG_INFO("[dry-run] TX node %-2u  R=%3u G=%3u B=%3u  frame=%u",
+                 pkt->dst_addr, pkt->rgb[0], pkt->rgb[1], pkt->rgb[2],
+                 pkt->frame_id);
+    } else if (radio_send(pkt, sizeof(*pkt)) != 0) {
+        g_stats.radio_tx_failed++;
+        LOG_WARN("TX failed: node %u", pkt->dst_addr);
+    } else {
+        LOG_DEBUG("TX node %u frame_id=%u", pkt->dst_addr, pkt->frame_id);
+    }
 }
 
 /* -----------------------------------------------------------------------
@@ -299,114 +327,80 @@ int main(int argc, char *argv[])
 
     /* ---- Main loop ---- */
     /*
-     * The main thread blocks on pthread_cond_timedwait():
-     *   - Woken immediately by on_universe_data() when new DMX arrives
-     *   - Woken immediately by on_source_lost() when a source disappears
-     *   - Times out after refresh_interval_ms to re-send current state
-     *   - Woken by sig_handler() on SIGINT/SIGTERM
+     * The main thread blocks on pthread_cond_timedwait() until:
+     *   - on_universe_data() signals changed DMX for at least one node
+     *   - on_source_lost() signals a blackout for a universe
+     *   - the earliest per-node refresh deadline is reached
+     *   - sig_handler() requests shutdown
+     * The TX queue is built under the lock and transmitted outside it.
      */
 
-    /* Local TX queues — built under lock, transmitted outside */
     node_packet_v1_t tx_queue[CONFIG_MAX_NODES];
-    int              tx_count;
-
-    /* Monotonic reference for stats interval */
-    struct timespec  stats_ref;
-    clock_gettime(CLOCK_MONOTONIC, &stats_ref);
-    long stats_ivl_ns = (long)stats_ivl * 1000000000L;
+    const int64_t    refresh_ns   = (int64_t)cfg.refresh_interval_ms * 1000000LL;
+    const int64_t    stats_ivl_ns = (int64_t)stats_ivl * 1000000000LL;
+    int64_t          stats_ref    = now_ns();
 
     while (g_running) {
 
-        /* --- Wait for data or refresh timeout (under lock) --- */
-        struct timespec abs_ts;
-        make_abs_timeout(&abs_ts, cfg.refresh_interval_ms);
-
         pthread_mutex_lock(&gw.mutex);
-        /* Spurious wake-ups are harmless: we just re-evaluate the state */
-        pthread_cond_timedwait(&gw.cond, &gw.mutex, &abs_ts);
+
+        if (!gw.pending) {
+            /* Sleep until the next node is due for a refresh (at most one
+             * refresh interval, which also paces the statistics output). */
+            int64_t now      = now_ns();
+            int64_t deadline = now + refresh_ns;
+            for (int i = 0; i < cfg.num_nodes; i++) {
+                const node_state_t *nd = &cfg.nodes[i];
+                if (nd->initialized && nd->last_tx_ns + refresh_ns < deadline)
+                    deadline = nd->last_tx_ns + refresh_ns;
+            }
+            if (deadline > now) {
+                struct timespec abs_ts = {
+                    .tv_sec  = (time_t)(deadline / 1000000000LL),
+                    .tv_nsec = (long)(deadline % 1000000000LL),
+                };
+                /* Spurious wake-ups are harmless: the state is re-evaluated */
+                pthread_cond_timedwait(&gw.cond, &gw.mutex, &abs_ts);
+            }
+        }
 
         if (!g_running) {
             pthread_mutex_unlock(&gw.mutex);
             break;
         }
 
-        /* Snapshot dirty nodes and blackout flag, then release lock */
-        int do_blackout = gw.blackout;
-        gw.blackout = 0;
-        tx_count = 0;
+        /* Snapshot what has to be sent: blackouts, changes, due refreshes */
+        gw.pending = 0;
+        int     tx_count = 0;
+        int64_t now      = now_ns();
 
-        if (!do_blackout) {
-            for (int i = 0; i < cfg.num_nodes; i++) {
-                node_state_t *nd = &cfg.nodes[i];
-                if (nd->dirty) {
-                    node_build_packet(nd, &tx_queue[tx_count++]);
-                    nd->dirty = false;
-                }
+        for (int i = 0; i < cfg.num_nodes; i++) {
+            node_state_t *nd = &cfg.nodes[i];
+            if (nd->off_pending) {
+                node_build_off_packet(nd, &tx_queue[tx_count++]);
+                nd->off_pending = false;
+            } else if (nd->dirty) {
+                node_build_packet(nd, &tx_queue[tx_count++]);
+                nd->dirty = false;
+            } else if (nd->initialized && now - nd->last_tx_ns >= refresh_ns) {
+                node_build_packet(nd, &tx_queue[tx_count++]);
+                g_stats.radio_refresh_total++;
+            } else {
+                continue;
             }
+            nd->last_tx_ns = now;
         }
 
         pthread_mutex_unlock(&gw.mutex);
 
         /* --- Transmit (outside lock — radio TX can take several ms) --- */
-#define DO_SEND(pkt_ptr) \
-        do { \
-            g_stats.radio_tx_total++; \
-            if (dry_run) { \
-                LOG_INFO("[dry-run] TX node %-2u  R=%3u G=%3u B=%3u  frame=%u", \
-                         (pkt_ptr)->dst_addr, \
-                         (pkt_ptr)->rgb[0], (pkt_ptr)->rgb[1], (pkt_ptr)->rgb[2], \
-                         (pkt_ptr)->frame_id); \
-            } else { \
-                int _r = radio_send((pkt_ptr), sizeof(*(pkt_ptr))); \
-                if (_r != 0) { g_stats.radio_tx_failed++; \
-                               LOG_WARN("TX failed: node %u", (pkt_ptr)->dst_addr); } \
-                else { LOG_DEBUG("TX node %u frame_id=%u", \
-                                 (pkt_ptr)->dst_addr, (pkt_ptr)->frame_id); } \
-            } \
-        } while (0)
-
-        if (do_blackout) {
-            for (int i = 0; i < cfg.num_nodes; i++) {
-                node_packet_v1_t pkt;
-                node_build_off_packet(&cfg.nodes[i], &pkt);
-                DO_SEND(&pkt);
-            }
-        } else {
-            for (int i = 0; i < tx_count; i++)
-                DO_SEND(&tx_queue[i]);
-        }
-
-        /* --- Periodic refresh: re-send current state to initialized nodes --- */
-        /* This runs on every cond_timedwait timeout (≈ refresh_interval_ms).
-         * If the cond was signalled early (new data), the timeout did NOT fire
-         * so we skip the refresh — the node just got an update anyway.       */
-        if (!do_blackout && tx_count == 0) {
-            /* Woken by timeout (no new data, no blackout) → refresh */
-            pthread_mutex_lock(&gw.mutex);
-            int refresh_count = 0;
-            node_packet_v1_t refresh_queue[CONFIG_MAX_NODES];
-            for (int i = 0; i < cfg.num_nodes; i++) {
-                node_state_t *nd = &cfg.nodes[i];
-                if (nd->initialized && !nd->dirty)
-                    node_build_packet(nd, &refresh_queue[refresh_count++]);
-            }
-            pthread_mutex_unlock(&gw.mutex);
-
-            for (int i = 0; i < refresh_count; i++) {
-                g_stats.radio_refresh_total++;
-                DO_SEND(&refresh_queue[i]);
-            }
-        }
-
-#undef DO_SEND
+        for (int i = 0; i < tx_count; i++)
+            send_packet(&tx_queue[i], dry_run);
 
         /* --- Statistics --- */
-        struct timespec now_ts;
-        clock_gettime(CLOCK_MONOTONIC, &now_ts);
-        long elapsed_ns = (long)(now_ts.tv_sec  - stats_ref.tv_sec)  * 1000000000L
-                        + (long)(now_ts.tv_nsec - stats_ref.tv_nsec);
-        if (elapsed_ns >= stats_ivl_ns) {
-            stats_ref = now_ts;
+        now = now_ns();
+        if (now - stats_ref >= stats_ivl_ns) {
+            stats_ref = now;
             stats_print();
         }
     }

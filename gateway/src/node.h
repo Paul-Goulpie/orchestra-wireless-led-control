@@ -3,7 +3,6 @@
 
 #include <stdint.h>
 #include <stdbool.h>
-#include <time.h>
 
 #define NODE_MAX_ADDR    63
 #define NODE_MAX_LEDS    10
@@ -36,7 +35,8 @@ typedef struct {
     uint8_t  frame_id;            /* per-node wrapping TX frame counter */
     bool     dirty;               /* has unsent update */
     bool     initialized;         /* received at least one valid sACN packet */
-    struct timespec last_tx;      /* monotonic time of last radio transmission */
+    bool     off_pending;         /* blackout packet to send (source lost) */
+    int64_t  last_tx_ns;          /* CLOCK_MONOTONIC time of last transmission */
 } node_state_t;
 
 /*
