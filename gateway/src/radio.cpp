@@ -1,15 +1,22 @@
 /*
  * radio.cpp — C++ wrapper around the RF24 Linux library.
  *
+ * Bursts are streamed through the 3-level TX FIFO: CE stays HIGH and new
+ * payloads are loaded while previous ones are on air, so packets leave
+ * back-to-back instead of waiting for each TX_DS before loading the next.
+ * Repetitions are interleaved (all packets, then all packets again) for time
+ * diversity against short interference bursts.
+ *
  * TX modes:
- *   IRQ-driven (irq_pin >= 0): writeFast() + poll() on a falling-edge event
- *     from the GPIO character device (Linux GPIO uAPI v2, /dev/gpiochipN).
+ *   IRQ-driven (irq_pin >= 0): when the FIFO is full, poll() on a falling-edge
+ *     event from the GPIO character device (Linux GPIO uAPI v2, /dev/gpiochipN).
  *     The IRQ pin (active LOW) is asserted by the NRF24L01+ when TX_DS fires,
- *     i.e. after the packet has been sent over the air.
+ *     i.e. after a packet has been sent over the air.
  *     MAX_RT and RX_DR are masked on the IRQ pin (auto-ACK disabled → MAX_RT
  *     never fires; we are TX-only → RX_DR irrelevant).
  *
- *   Blocking fallback (irq_pin = -1): RF24::write() polls the STATUS register.
+ *   Blocking fallback (irq_pin = -1): RF24::writeFast() / txStandBy() poll the
+ *     STATUS register over SPI.
  *
  * GPIO numbering: irq_pin and ce_pin are line offsets on the GPIO chip
  * RF24_LINUX_GPIO_CHIP (default /dev/gpiochip0) — e.g. BCM numbers on a
@@ -105,38 +112,41 @@ static void irq_drain_events(void)
 }
 
 /* -----------------------------------------------------------------------
- * IRQ-driven TX wait
+ * IRQ-driven FIFO wait
  *
- * Must be called right after writeFast(); stale events must have been
- * drained before writeFast() (see radio_send). Edge events are queued by
- * the kernel, so an IRQ firing before poll() is not lost.
- * whatHappened() reads and clears the STATUS flags, which de-asserts IRQ.
+ * Waits until the TX FIFO is no longer full (until_empty = false) or is
+ * empty (until_empty = true). Each loop iteration:
+ *   1. drains queued edge events,
+ *   2. clears TX_DS (whatHappened) so that IRQ goes back HIGH and the next
+ *      completed packet produces a new falling edge,
+ *   3. checks the FIFO state (completions before step 2 are visible here),
+ *   4. otherwise sleeps in poll() until the next edge.
+ * A completion between steps 1 and 2 may leave a stale event: poll() then
+ * returns early and the loop simply re-checks the FIFO.
  * --------------------------------------------------------------------- */
 
-static bool wait_for_tx_irq(void)
+static bool wait_tx_fifo(bool until_empty)
 {
-    struct pollfd pfd = { .fd = g_irq_fd, .events = POLLIN, .revents = 0 };
-    int ret = poll(&pfd, 1, IRQ_TX_TIMEOUT_MS);
-    if (ret > 0)
-        irq_drain_events();   /* consume the falling-edge event */
+    for (;;) {
+        irq_drain_events();
 
-    /* Always clear IRQ flags via SPI regardless of poll outcome */
-    bool tx_ok, tx_fail, rx_ready;
-    g_radio->whatHappened(tx_ok, tx_fail, rx_ready);
+        bool tx_ok, tx_fail, rx_ready;
+        g_radio->whatHappened(tx_ok, tx_fail, rx_ready);
 
-    if (ret <= 0) {
-        LOG_WARN("Radio: IRQ TX timeout (%d ms) — flushing TX FIFO", IRQ_TX_TIMEOUT_MS);
-        g_radio->flush_tx();
-        return false;
+        bool done = until_empty ? g_radio->isFifo(true, true)     /* empty */
+                                : !g_radio->isFifo(true, false);  /* not full */
+        if (done)
+            return true;
+
+        struct pollfd pfd = { .fd = g_irq_fd, .events = POLLIN, .revents = 0 };
+        if (poll(&pfd, 1, IRQ_TX_TIMEOUT_MS) <= 0) {
+            LOG_WARN("Radio: IRQ TX timeout (%d ms) — flushing TX FIFO",
+                     IRQ_TX_TIMEOUT_MS);
+            g_radio->flush_tx();
+            g_radio->whatHappened(tx_ok, tx_fail, rx_ready);
+            return false;
+        }
     }
-
-    if (tx_fail) {
-        /* Should never happen with auto-ACK disabled */
-        g_radio->flush_tx();
-        return false;
-    }
-
-    return tx_ok;
 }
 
 /* -----------------------------------------------------------------------
@@ -215,28 +225,38 @@ int radio_init(const radio_config_t *cfg)
     return 0;
 }
 
-int radio_send(const void *data, uint8_t len)
+int radio_send_burst(const void *pkts, int count, uint8_t len)
 {
-    if (!g_radio || !data) return -1;
+    if (!g_radio || !pkts || count <= 0) return -1;
     if (len > 32) len = 32;
 
-    bool ok = true;
+    const uint8_t *base = (const uint8_t *)pkts;
 
-    for (int i = 0; i <= g_repeats; i++) {
-        if (g_irq_fd >= 0) {
-            /* IRQ-driven: non-blocking load + GPIO interrupt wait */
-            irq_drain_events();
-            g_radio->writeFast(data, len);
-            if (!wait_for_tx_irq())
-                ok = false;
-        } else {
-            /* Blocking fallback: RF24 polls STATUS register internally */
-            if (!g_radio->write(data, len))
-                ok = false;
+    for (int r = 0; r <= g_repeats; r++) {
+        for (int i = 0; i < count; i++) {
+            const uint8_t *pkt = base + (size_t)i * len;
+            if (g_irq_fd >= 0) {
+                /* Sleep on IRQ until a FIFO slot is free, then load without
+                 * blocking (writeFast only spins while the FIFO is full). */
+                if (!wait_tx_fifo(false))
+                    return -1;
+                g_radio->writeFast(pkt, len);
+            } else if (!g_radio->writeFast(pkt, len)) {
+                g_radio->flush_tx();
+                return -1;
+            }
         }
     }
 
-    return ok ? 0 : -1;
+    /* Wait for the last packets to leave the FIFO */
+    if (g_irq_fd >= 0)
+        return wait_tx_fifo(true) ? 0 : -1;
+    return g_radio->txStandBy() ? 0 : -1;
+}
+
+int radio_send(const void *data, uint8_t len)
+{
+    return radio_send_burst(data, 1, len);
 }
 
 void radio_close(void)

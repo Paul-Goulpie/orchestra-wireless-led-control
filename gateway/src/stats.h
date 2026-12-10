@@ -11,8 +11,8 @@ typedef struct {
     uint64_t net_timeout_count;   /* number of sACN timeout events */
 
     /* Radio TX */
-    uint64_t radio_tx_total;      /* total radio packets transmitted */
-    uint64_t radio_tx_failed;     /* radio TX failures */
+    uint64_t radio_tx_total;      /* node packets transmitted (repeats excluded) */
+    uint64_t radio_tx_failed;     /* failed TX bursts */
     uint64_t radio_refresh_total; /* refresh packets sent */
 
     /* Timing, reset at each stats_print() (main thread only) */

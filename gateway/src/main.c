@@ -190,21 +190,24 @@ static void print_help(const char *prog)
 }
 
 /* -----------------------------------------------------------------------
- * Transmit one packet (or log it in dry-run mode)
+ * Transmit a burst of packets (or log them in dry-run mode)
  * --------------------------------------------------------------------- */
 
-static void send_packet(const node_packet_v1_t *pkt, int dry_run)
+static void send_burst(const node_packet_v1_t *pkts, int count, int dry_run)
 {
-    g_stats.radio_tx_total++;
+    g_stats.radio_tx_total += (uint64_t)count;
     if (dry_run) {
-        LOG_INFO("[dry-run] TX node %-2u  R=%3u G=%3u B=%3u  frame=%u",
-                 pkt->dst_addr, pkt->rgb[0], pkt->rgb[1], pkt->rgb[2],
-                 pkt->frame_id);
-    } else if (radio_send(pkt, sizeof(*pkt)) != 0) {
+        for (int i = 0; i < count; i++)
+            LOG_INFO("[dry-run] TX node %-2u  R=%3u G=%3u B=%3u  frame=%u",
+                     pkts[i].dst_addr, pkts[i].rgb[0], pkts[i].rgb[1],
+                     pkts[i].rgb[2], pkts[i].frame_id);
+        return;
+    }
+    if (radio_send_burst(pkts, count, sizeof(*pkts)) != 0) {
         g_stats.radio_tx_failed++;
-        LOG_WARN("TX failed: node %u", pkt->dst_addr);
+        LOG_WARN("TX burst failed (%d packet(s))", count);
     } else {
-        LOG_DEBUG("TX node %u frame_id=%u", pkt->dst_addr, pkt->frame_id);
+        LOG_DEBUG("TX burst of %d packet(s)", count);
     }
 }
 
@@ -400,8 +403,8 @@ int main(int argc, char *argv[])
 
         /* --- Transmit (outside lock — radio TX can take several ms) --- */
         int64_t burst_start = now_ns();
-        for (int i = 0; i < tx_count; i++)
-            send_packet(&tx_queue[i], dry_run);
+        if (tx_count > 0)
+            send_burst(tx_queue, tx_count, dry_run);
         now = now_ns();
 
         /* --- Statistics --- */
@@ -422,11 +425,10 @@ int main(int argc, char *argv[])
     LOG_INFO("Shutting down...");
     if (!dry_run) {
         LOG_INFO("Sending blackout...");
-        for (int i = 0; i < cfg.num_nodes; i++) {
-            node_packet_v1_t pkt;
-            node_build_off_packet(&cfg.nodes[i], &pkt);
-            radio_send(&pkt, sizeof(pkt));
-        }
+        node_packet_v1_t off[CONFIG_MAX_NODES];
+        for (int i = 0; i < cfg.num_nodes; i++)
+            node_build_off_packet(&cfg.nodes[i], &off[i]);
+        radio_send_burst(off, cfg.num_nodes, sizeof(off[0]));
     }
 
     sacn_recv_deinit();

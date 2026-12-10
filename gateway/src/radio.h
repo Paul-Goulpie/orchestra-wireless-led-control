@@ -28,10 +28,14 @@ extern "C" {
 int radio_init(const radio_config_t *cfg);
 
 /*
- * Transmit a 32-byte packet.
- * The packet is sent (1 + repeat_count) times.
- * Returns 0 on success, -1 on failure.
+ * Transmit `count` packets of `len` bytes stored contiguously at `pkts`,
+ * streamed through the radio TX FIFO. The whole sequence is sent
+ * (1 + repeat_count) times (repetitions interleaved, not back-to-back).
+ * Returns 0 once every packet has left the radio, -1 on failure.
  */
+int radio_send_burst(const void *pkts, int count, uint8_t len);
+
+/* Transmit a single packet (see radio_send_burst). */
 int radio_send(const void *data, uint8_t len);
 
 /* Release radio resources. */

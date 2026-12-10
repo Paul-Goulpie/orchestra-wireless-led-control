@@ -52,7 +52,7 @@ void stats_print(void)
     LOG_INFO("  sACN skipped       : %" PRIu64, g_stats.sacn_skipped);
     LOG_INFO("  Network timeouts   : %" PRIu64, g_stats.net_timeout_count);
     LOG_INFO("  Radio TX total     : %" PRIu64, g_stats.radio_tx_total);
-    LOG_INFO("  Radio TX failures  : %" PRIu64, g_stats.radio_tx_failed);
+    LOG_INFO("  Radio TX bursts KO : %" PRIu64, g_stats.radio_tx_failed);
     LOG_INFO("  Radio refresh sent : %" PRIu64, g_stats.radio_refresh_total);
 
     /* Timing since the previous print */
