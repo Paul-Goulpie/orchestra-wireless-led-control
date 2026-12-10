@@ -3,6 +3,15 @@
 
 #include <stdint.h>
 
+/* nRF24 output power before the external PA of PA+LNA modules
+ * (nRF24L01+: -18 / -12 / -6 / 0 dBm) */
+typedef enum {
+    RADIO_PA_MIN = 0,
+    RADIO_PA_LOW,
+    RADIO_PA_HIGH,
+    RADIO_PA_MAX
+} radio_pa_t;
+
 /* Data rates supported by NRF24L01+ */
 typedef enum {
     RADIO_RATE_250KBPS = 0,
@@ -17,6 +26,7 @@ typedef struct {
     int          irq_pin;        /* IRQ line offset on the GPIO chip (-1 = disabled, blocking TX) */
     uint8_t      channel;        /* RF channel 0-125 */
     radio_rate_t data_rate;
+    radio_pa_t   pa_level;
     int          repeat_count;   /* extra TX repetitions (0 = send once total) */
     int          sync_count;     /* SYNC copies after each burst (0 = no display sync) */
 } radio_config_t;

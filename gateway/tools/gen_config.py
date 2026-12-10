@@ -75,6 +75,7 @@ def generate(num_musicians: int) -> dict:
             "ce_pin":       0,
             "channel":      76,
             "data_rate":    "1mbps",
+            "pa_level":     "max",
             "repeat_count": 1,
             "irq_pin":      70,
             "sync_count":   3,

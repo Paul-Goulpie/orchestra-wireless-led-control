@@ -186,7 +186,10 @@ int radio_init(const radio_config_t *cfg)
     case RADIO_RATE_1MBPS:   g_radio->setDataRate(RF24_1MBPS);   break;
     }
 
-    g_radio->setPALevel(RF24_PA_MAX);
+    static const rf24_pa_dbm_e pa_map[] = {
+        RF24_PA_MIN, RF24_PA_LOW, RF24_PA_HIGH, RF24_PA_MAX
+    };
+    g_radio->setPALevel(pa_map[cfg->pa_level <= RADIO_PA_MAX ? cfg->pa_level : RADIO_PA_MAX]);
     g_radio->setAutoAck(false);
     g_radio->setPayloadSize(NODE_PACKET_SIZE);
     g_radio->openWritingPipe(PIPE_ADDR);
@@ -216,9 +219,13 @@ int radio_init(const radio_config_t *cfg)
     const char *rate_str = (cfg->data_rate == RADIO_RATE_250KBPS) ? "250kbps" :
                            (cfg->data_rate == RADIO_RATE_2MBPS)   ? "2mbps"   : "1mbps";
 
-    LOG_INFO("Radio OK — chip=%s channel=%u rate=%s CE=%u IRQ=%s SPI=%s repeat=%d sync=%d",
+    static const char *pa_str[] = { "min", "low", "high", "max" };
+
+    LOG_INFO("Radio OK — chip=%s channel=%u rate=%s pa=%s CE=%u IRQ=%s SPI=%s repeat=%d sync=%d",
              g_radio->isPVariant() ? "nRF24L01+" : "nRF24L01",
-             cfg->channel, rate_str, cfg->ce_pin,
+             cfg->channel, rate_str,
+             pa_str[cfg->pa_level <= RADIO_PA_MAX ? cfg->pa_level : RADIO_PA_MAX],
+             cfg->ce_pin,
              g_irq_fd >= 0 ? "enabled" : "disabled (blocking)",
              cfg->spi_device, g_repeats, cfg->sync_count);
 

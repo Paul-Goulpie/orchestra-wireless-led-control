@@ -30,6 +30,15 @@ static radio_rate_t parse_rate(const char *s)
     return RADIO_RATE_1MBPS;
 }
 
+static radio_pa_t parse_pa(const char *s)
+{
+    if (!s)                     return RADIO_PA_MAX;
+    if (strcmp(s, "min")  == 0) return RADIO_PA_MIN;
+    if (strcmp(s, "low")  == 0) return RADIO_PA_LOW;
+    if (strcmp(s, "high") == 0) return RADIO_PA_HIGH;
+    return RADIO_PA_MAX;
+}
+
 static void set_defaults(app_config_t *cfg)
 {
     memset(cfg, 0, sizeof(*cfg));
@@ -39,6 +48,7 @@ static void set_defaults(app_config_t *cfg)
     cfg->radio.ce_pin           = 25;
     cfg->radio.channel          = 76;
     cfg->radio.data_rate        = RADIO_RATE_1MBPS;
+    cfg->radio.pa_level         = RADIO_PA_MAX;
     cfg->radio.repeat_count     = 1;
     cfg->radio.irq_pin          = -1;
     cfg->radio.sync_count       = 3;
@@ -90,6 +100,9 @@ static int parse_json(const char *json_str, app_config_t *cfg)
         if ((item = cJSON_GetObjectItemCaseSensitive(radio, "data_rate")) &&
             cJSON_IsString(item))
             cfg->radio.data_rate = parse_rate(item->valuestring);
+        if ((item = cJSON_GetObjectItemCaseSensitive(radio, "pa_level")) &&
+            cJSON_IsString(item))
+            cfg->radio.pa_level = parse_pa(item->valuestring);
 
 #undef GET_STR
 #undef GET_U32

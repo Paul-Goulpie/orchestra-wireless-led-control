@@ -256,6 +256,7 @@ JSON file with three sections:
     "ce_pin":       25,                  // GPIO BCM pin for NRF24 CE
     "channel":      76,                  // RF channel (0-125)
     "data_rate":    "1mbps",             // "250kbps" | "1mbps" | "2mbps"
+    "pa_level":     "max",               // "min" | "low" | "high" | "max"
     "repeat_count": 1,                   // extra TX repetitions per packet
     "sync_count":   3                    // SYNC copies after each burst (0 = no display sync)
   },
@@ -313,10 +314,29 @@ Use QLC+ to map fixtures to the appropriate universe/start-channel.
 |-----------|-------|
 | Pipe address | `0xE8E8F0F0E1` (matches node RX pipe) |
 | Auto-ACK | Disabled (broadcast) |
-| PA level | MAX |
+| PA level | `pa_level` (default `max`) |
 | Payload | 32 bytes fixed |
 | Repeats | 1 + `repeat_count` sends per packet, interleaved |
 | Display sync | `sync_count` SYNC packets after each burst |
+
+### Data rate and output power
+
+| `data_rate` | Air time / packet | 60-node burst (repeat 1 + 3 SYNC) |
+|---|---|---|
+| `1mbps` (default) | ~325 µs | ~40 ms |
+| `250kbps` | ~1.29 ms | ~158 ms |
+
+250 kbps improves sensitivity (range) at the cost of 4x longer bursts: a
+global change reaches the nodes ~160 ms after the DMX frame instead of
+~42 ms, and the radio saturates at ~6 full updates per second. The node
+firmware must be built with the same rate (`make RADIO_RATE_KBPS=250`).
+
+With a PA+LNA module, `pa_level` `high`/`max` overloads the receiver of a
+node close to the antenna. Measured at ~1 m, 250 kbps: `min`/`low` 100 %
+of packets received, `high` 40 %, `max` 12 %. Keep the antenna a few metres
+above/away from the nearest node, and pick the lowest level that still
+covers the farthest one (range test with `tools/sacn-bench.py` and the node
+`frames_lost` / `duplicate` counters).
 
 ### Statistics (logged every 30 s)
 
