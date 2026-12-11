@@ -211,6 +211,9 @@ The gateway serves `org.orchestra.Gateway1` on the system bus (object
 | `ValidateConfig(s json)` | → `as` | problems found, empty if valid |
 | `ApplyConfig(s json)` | → `b as` | validate, save to the config file (previous one kept as `.bak`), apply; `b` = applied |
 | `Reload()` | → `b as` | re-read the config file and apply it |
+| `Identify(y address, u seconds)` | | blink a node white at 2 Hz, even during a blackout (0 s = stop) |
+| `SetBlackout(b on)` | | every node off; DMX keeps being received and comes back on release |
+| `SetTestPattern(s name, u seconds)` | | `white`, `red`, `green`, `blue`, `rainbow`, `chase`, `address` (node address in binary on the LEDs), `off`; 0 s = until stopped |
 | `Version` | property `s` | |
 | `ConfigGeneration` | property `u` | incremented at each applied configuration |
 | `ConfigChanged(u)` | signal | emitted after each applied configuration |
@@ -221,6 +224,10 @@ sudo busctl call $O GetStatus
 sudo busctl call $O ApplyConfig s "$(cat new-config.json)"
 sudo busctl monitor --match "type=signal,interface=org.orchestra.Gateway1"
 ```
+
+Overrides take priority over DMX (identify > blackout > test pattern > DMX);
+`GetStatus` reports them under `override`, and `GetNodes` reports the colours
+actually transmitted. They are not saved: a restart returns to DMX.
 
 Counters in `GetStatus` are cumulative: compute rates from the difference
 between two calls. Without a system bus (or without the policy file
