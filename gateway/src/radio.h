@@ -60,6 +60,18 @@ int radio_send(const void *data, uint8_t len);
  */
 int radio_reconfigure(const radio_config_t *old_cfg, const radio_config_t *cfg);
 
+#define RADIO_CHANNELS 126
+
+/*
+ * Spectrum scan: sweep the 126 channels in receive mode for `duration_ms`
+ * and count, per channel, the sweeps where a carrier above -64 dBm was
+ * present (nRF24L01+ Received Power Detector). Nothing is transmitted
+ * meanwhile. Must be called between bursts. The radio is back in TX mode
+ * on its channel afterwards.
+ * Returns the number of sweeps, or -1 if the radio is not initialized.
+ */
+int radio_scan(uint32_t duration_ms, uint16_t *hits /* RADIO_CHANNELS */);
+
 /* Release radio resources. */
 void radio_close(void);
 

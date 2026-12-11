@@ -42,6 +42,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 
 /* Broadcast pipe address — must match firmware (pipe address 0xE8E8F0F0E1,
  * stored LSByte-first as required by the library). */
@@ -336,6 +337,47 @@ int radio_send_burst(const void *pkts, int count, uint8_t len,
 int radio_send(const void *data, uint8_t len)
 {
     return radio_send_burst(data, 1, len, NULL, 0);
+}
+
+static int64_t mono_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
+}
+
+int radio_scan(uint32_t duration_ms, uint16_t *hits)
+{
+    if (!g_radio) return -1;
+    memset(hits, 0, RADIO_CHANNELS * sizeof(hits[0]));
+
+    const uint8_t channel = g_radio->getChannel();
+    const int64_t end     = mono_us() + (int64_t)duration_ms * 1000;
+    int           sweeps  = 0;
+
+    /* As the RF24 scanner example: listen ~130 us on each channel (PLL
+     * settling + the 40 us RPD needs), then read the latched RPD bit */
+    while (mono_us() < end && sweeps < 65535) {
+        for (uint8_t ch = 0; ch < RADIO_CHANNELS; ch++) {
+            g_radio->setChannel(ch);
+            g_radio->startListening();
+            int64_t t = mono_us() + 140;
+            while (mono_us() < t) { }
+            g_radio->stopListening();
+            if (g_radio->testRPD())
+                hits[ch]++;
+        }
+        sweeps++;
+    }
+
+    g_radio->flush_rx();
+    g_radio->setChannel(channel);
+    g_radio->openWritingPipe(PIPE_ADDR);
+    g_radio->stopListening();
+    bool tx_ok, tx_fail, rx_ready;
+    g_radio->whatHappened(tx_ok, tx_fail, rx_ready);   /* clear status flags */
+    irq_drain_events();
+    return sweeps;
 }
 
 void radio_close(void)
