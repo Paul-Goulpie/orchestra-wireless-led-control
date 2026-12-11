@@ -111,8 +111,9 @@ fetch https://github.com/DaveGamble/cJSON.git "$CJSON_VERSION" cJSON
 
 # ------------------------------------------------------------
 # libsystemd (sd-bus) — linked dynamically: every systemd-based
-# target ships libsystemd0. Headers and the shared library (plus
-# libcap, which it needs at link time) come from Debian packages.
+# target ships libsystemd0. Headers and the shared library come
+# from the Debian packages (its own dependencies are not needed:
+# the Makefile links with --allow-shlib-undefined).
 # ------------------------------------------------------------
 echo "==> libsystemd (Debian $DEBIAN_SUITE)"
 case "$TRIPLE" in
@@ -128,7 +129,7 @@ if [ ! -s "$DEBS/Packages" ]; then
     curl -fsSL "$MIRROR/dists/$DEBIAN_SUITE/main/binary-$DEB_ARCH/Packages.xz" \
         | xz -d > "$DEBS/Packages"
 fi
-for pkg in libsystemd-dev libsystemd0 libcap2; do
+for pkg in libsystemd-dev libsystemd0; do
     file=$(awk -v p="$pkg" '$1 == "Package:" { hit = ($2 == p) }
                             hit && $1 == "Filename:" { print $2; exit }' "$DEBS/Packages")
     [ -n "$file" ] || { echo "ERROR: $pkg not found in $DEBIAN_SUITE" >&2; exit 1; }
@@ -137,8 +138,7 @@ for pkg in libsystemd-dev libsystemd0 libcap2; do
 done
 mkdir -p "$PREFIX/include/systemd"
 cp "$DEBS"/libsystemd-dev/usr/include/systemd/*.h "$PREFIX/include/systemd/"
-find "$DEBS"/libsystemd0 "$DEBS"/libcap2 \( -name "libsystemd.so.0*" -o -name "libcap.so.2*" \) \
-    -exec cp -P {} "$PREFIX/lib/" \;
+find "$DEBS"/libsystemd0 -name "libsystemd.so.0*" -exec cp -P {} "$PREFIX/lib/" \;
 ln -sf libsystemd.so.0 "$PREFIX/lib/libsystemd.so"
 
 echo

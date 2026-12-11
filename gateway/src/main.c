@@ -6,7 +6,10 @@
  *
  * Threading model:
  *   - sACN library thread  : receives UDP, calls on_universe_data / on_source_lost
- *   - main thread          : waits on pthread_cond_t, transmits radio packets
+ *   - main thread          : waits on pthread_cond_t, transmits radio packets,
+ *                            applies configuration changes between bursts
+ *   - signal thread        : SIGINT/SIGTERM (stop), SIGHUP (reload the file)
+ *   - D-Bus thread         : control interface (dbus.h), normal priority
  *
  * The condition variable is signalled by the sACN callbacks only when a node
  * actually changed (QLC+ resends unchanged universes at ~50 Hz), so the main
@@ -29,6 +32,13 @@
  *
  * Source-loss timeout is delegated entirely to the sACN library via
  * sacn_receiver_set_expired_wait(); on_source_lost() handles the blackout.
+ *
+ * Live configuration: a new configuration (D-Bus ApplyConfig/Reload, SIGHUP)
+ * is validated by the requesting thread and applied by the main thread
+ * between two bursts: radio settings rewritten (or radio re-initialized if
+ * SPI/GPIO changed), node state carried over by address, sACN receivers
+ * added/removed. Nodes whose mapping changed or that were removed get a
+ * blackout; the controller's next frame lights them again.
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -41,40 +51,24 @@
 #include <time.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <errno.h>
 
 #include "config.h"
+#include "gateway.h"
+#include "dbus.h"
+#include "version.h"
 #include "sacn.h"
 #include "radio.h"
 #include "node.h"
 #include "stats.h"
 #include "log.h"
 
-#define APP_NAME    "orchgateway"
-#define APP_VERSION "1.5.0"
 #define DEFAULT_CFG "/etc/orchgateway.json"
 
 /* Max radio silence before a keepalive SYNC (nodes leave sync mode after 3 s) */
 #define SYNC_KEEPALIVE_NS 1000000000LL
 
-/* -----------------------------------------------------------------------
- * Shared state between sACN callback thread and main thread
- * --------------------------------------------------------------------- */
-
-typedef struct {
-    app_config_t   *cfg;
-    pthread_mutex_t mutex;
-    pthread_cond_t  cond;     /* signalled on new data or source loss */
-    int             pending;  /* a node is dirty or has a blackout to send */
-    int64_t         pending_since_ns; /* when pending last went 0 -> 1 */
-} gw_ctx_t;
-
-/* CLOCK_MONOTONIC time in nanoseconds */
-static int64_t now_ns(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
-}
+#define now_ns gw_now_ns
 
 /* -----------------------------------------------------------------------
  * sACN callbacks  (called from the sACN library's internal thread)
@@ -149,10 +143,10 @@ static void on_source_lost(uint16_t universe_id, void *ctx)
  * --------------------------------------------------------------------- */
 
 /*
- * SIGINT/SIGTERM are blocked in every thread and consumed by a dedicated
- * thread with sigwait(): it runs in normal thread context, so it may lock the
- * mutex and signal the condition variable (neither is async-signal-safe and
- * must not be used from a signal handler).
+ * SIGINT/SIGTERM/SIGHUP are blocked in every thread and consumed by a
+ * dedicated thread with sigwait(): it runs in normal thread context, so it
+ * may lock the mutex and signal the condition variable (neither is
+ * async-signal-safe and must not be used from a signal handler).
  */
 
 static atomic_int g_running = 1;
@@ -166,14 +160,141 @@ static void *signal_thread(void *arg)
     sigemptyset(&set);
     sigaddset(&set, SIGINT);
     sigaddset(&set, SIGTERM);
-    sigwait(&set, &sig);
+    sigaddset(&set, SIGHUP);
 
-    LOG_INFO("Signal %d received", sig);
+    for (;;) {
+        if (sigwait(&set, &sig) != 0)
+            continue;
+        if (sig == SIGHUP) {
+            static config_issues_t iss;
+            char msg[256];
+            LOG_INFO("SIGHUP received — reloading configuration");
+            gw_reload(gw, &iss, msg, sizeof(msg));
+            continue;
+        }
+        LOG_INFO("Signal %d received", sig);
+        pthread_mutex_lock(&gw->mutex);
+        atomic_store(&g_running, 0);
+        pthread_cond_signal(&gw->cond);   /* wake the main thread */
+        pthread_mutex_unlock(&gw->mutex);
+        return NULL;
+    }
+}
+
+/* -----------------------------------------------------------------------
+ * Live configuration change (main thread, between bursts)
+ * --------------------------------------------------------------------- */
+
+static int same_mapping(const node_state_t *a, const node_state_t *b)
+{
+    return a->universe_id == b->universe_id && a->dmx_start == b->dmx_start &&
+           a->num_leds == b->num_leds;
+}
+
+/*
+ * Apply gw->req_cfg: radio first (the only step that can fail), then swap
+ * the configuration under the lock, then update the sACN receivers outside
+ * it (destroying a receiver waits for its callbacks, which take the lock).
+ */
+static void apply_pending_config(gw_ctx_t *gw)
+{
     pthread_mutex_lock(&gw->mutex);
-    atomic_store(&g_running, 0);
-    pthread_cond_signal(&gw->cond);   /* wake the main thread */
+    app_config_t *ncfg  = gw->req_cfg;
+    char         *njson = gw->req_json;
+    gw->req_cfg  = NULL;
+    gw->req_json = NULL;
     pthread_mutex_unlock(&gw->mutex);
-    return NULL;
+    if (!ncfg) return;
+
+    app_config_t *ocfg = gw->cfg;   /* only this thread swaps gw->cfg */
+    int  result = 0;
+    char msg[256];
+    snprintf(msg, sizeof(msg), "%d node(s), %d universe(s)",
+             ncfg->num_nodes, ncfg->num_universes);
+
+    if (!gw->dry_run && memcmp(&ocfg->radio, &ncfg->radio, sizeof(ncfg->radio)) != 0) {
+        if (radio_reconfigure(&ocfg->radio, &ncfg->radio) != 0) {
+            LOG_ERROR("New radio settings failed — restoring the previous ones");
+            if (radio_reconfigure(NULL, &ocfg->radio) != 0)
+                LOG_ERROR("Radio restore failed: no transmission until the next "
+                          "successful configuration or restart");
+            snprintf(msg, sizeof(msg), "radio initialization failed with the new settings "
+                     "(previous configuration kept)");
+            result = -2;
+        }
+    }
+
+    if (result == 0) {
+        pthread_mutex_lock(&gw->mutex);
+
+        /* Carry the runtime state over, by node address */
+        for (int i = 0; i < ncfg->num_nodes; i++) {
+            node_state_t *n = &ncfg->nodes[i];
+            for (int j = 0; j < ocfg->num_nodes; j++) {
+                const node_state_t *o = &ocfg->nodes[j];
+                if (o->address != n->address) continue;
+                n->frame_id   = o->frame_id;   /* keeps the node's frame filter in step */
+                n->last_tx_ns = o->last_tx_ns;
+                if (same_mapping(o, n)) {
+                    memcpy(n->rgb, o->rgb, sizeof(n->rgb));
+                    n->initialized    = o->initialized;
+                    n->dirty          = o->dirty;
+                    n->dirty_since_ns = o->dirty_since_ns;
+                    n->off_pending    = o->off_pending;
+                } else {
+                    n->off_pending = true;   /* new channels: dark until the next frame */
+                }
+                break;
+            }
+        }
+        /* Removed nodes: one blackout, then forgotten */
+        for (int j = 0; j < ocfg->num_nodes; j++) {
+            int kept = 0;
+            for (int i = 0; i < ncfg->num_nodes && !kept; i++)
+                kept = ncfg->nodes[i].address == ocfg->nodes[j].address;
+            if (!kept && gw->num_retired < CONFIG_MAX_NODES) {
+                gw->retired[gw->num_retired] = ocfg->nodes[j];
+                gw->retired[gw->num_retired].off_pending = true;
+                gw->num_retired++;
+            }
+        }
+
+        gw->cfg = ncfg;
+        free(gw->cfg_json);
+        gw->cfg_json = njson;
+        njson = NULL;
+        gw->cfg_generation++;
+        if (!gw->pending)
+            gw->pending_since_ns = now_ns();
+        gw->pending = 1;   /* send blackouts and pending changes right away */
+        pthread_mutex_unlock(&gw->mutex);
+
+        /* sACN receivers */
+        for (int u = 0; u < ocfg->num_universes; u++)
+            if (!config_find_universe(ncfg, ocfg->universes[u].id))
+                sacn_recv_remove_universe(ocfg->universes[u].id);
+        for (int u = 0; u < ncfg->num_universes; u++)
+            if (!sacn_recv_has_universe(ncfg->universes[u].id) &&
+                sacn_recv_add_universe(ncfg->universes[u].id, on_universe_data,
+                                       on_source_lost, gw) != 0)
+                LOG_ERROR("Failed to create receiver for universe %u",
+                          ncfg->universes[u].id);
+        if (ncfg->sacn_timeout_ms != ocfg->sacn_timeout_ms)
+            sacn_recv_set_timeout(ncfg->sacn_timeout_ms);
+
+        config_print(ncfg);
+        free(ocfg);
+    } else {
+        free(ncfg);
+        free(njson);
+    }
+
+    pthread_mutex_lock(&gw->mutex);
+    gw->req_result = result;
+    snprintf(gw->req_msg, sizeof(gw->req_msg), "%s", msg);
+    gw->req_state = REQ_DONE;
+    pthread_cond_broadcast(&gw->req_cond);
+    pthread_mutex_unlock(&gw->mutex);
 }
 
 /* -----------------------------------------------------------------------
@@ -199,10 +320,13 @@ static void print_help(const char *prog)
         "  %-32s %s (default: 1)\n"
         "  %-32s %s (default: 2000)\n"
         "  %-32s %s (default: 30)\n"
+        "  %-32s %s\n"
         "\n"
         "Data rates: 250kbps | 1mbps | 2mbps\n"
         "\n"
         "Configuration file: JSON (created with built-in defaults if absent).\n"
+        "Reload it without restarting: SIGHUP, or D-Bus (busctl call\n"
+        "org.orchestra.Gateway1 /org/orchestra/Gateway1 org.orchestra.Gateway1 Reload).\n"
         "\n"
         "Examples:\n"
         "  %s -v -f /tmp/myconf.json\n"
@@ -219,6 +343,7 @@ static void print_help(const char *prog)
         "-r, --repeat-count N",  "Extra TX repetitions per packet",
         "-t, --sacn-timeout MS", "sACN source-loss timeout in ms",
         "-s, --stats-interval S","Statistics print interval (seconds)",
+        "-C, --check-config FILE","Validate a configuration file and exit (0 = valid)",
         prog, prog, prog);
 }
 
@@ -254,6 +379,27 @@ static void send_burst(const node_packet_v1_t *pkts, int count,
  * main
  * --------------------------------------------------------------------- */
 
+/* Validate a configuration file strictly, print the problems */
+static int check_config(const char *path)
+{
+    char *json = config_read_file(path);
+    if (!json) {
+        fprintf(stderr, "%s: %s\n", path, strerror(errno));
+        return 2;
+    }
+    static app_config_t    cfg;
+    static config_issues_t iss;
+    config_parse(json, &cfg, &iss);
+    free(json);
+    for (int i = 0; i < iss.count && i < CONFIG_MAX_ISSUES; i++)
+        printf("%s: %s\n", path, iss.msg[i]);
+    if (iss.count > CONFIG_MAX_ISSUES)
+        printf("%s: ... %d more problem(s)\n", path, iss.count - CONFIG_MAX_ISSUES);
+    if (iss.count == 0)
+        printf("%s: OK — %d node(s), %d universe(s)\n", path, cfg.num_nodes, cfg.num_universes);
+    return iss.count ? 1 : 0;
+}
+
 int main(int argc, char *argv[])
 {
     const char *config_path = DEFAULT_CFG;
@@ -276,14 +422,16 @@ int main(int argc, char *argv[])
         { "repeat-count",   required_argument, NULL, 'r' },
         { "sacn-timeout",   required_argument, NULL, 't' },
         { "stats-interval", required_argument, NULL, 's' },
+        { "check-config",   required_argument, NULL, 'C' },
         { NULL, 0, NULL, 0 }
     };
 
     int opt;
-    while ((opt = getopt_long(argc, argv, "hVvnf:c:R:r:t:s:", long_opts, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "hVvnf:c:R:r:t:s:C:", long_opts, NULL)) != -1) {
         switch (opt) {
         case 'h': print_help(argv[0]); return 0;
         case 'V': printf("%s %s\n", APP_NAME, APP_VERSION); return 0;
+        case 'C': return check_config(optarg);
         case 'v': verbose     = 1;            break;
         case 'n': dry_run     = 1;            break;
         case 'f': config_path = optarg;       break;
@@ -300,82 +448,84 @@ int main(int argc, char *argv[])
     stats_init();
     LOG_INFO("%s v%s starting", APP_NAME, APP_VERSION);
 
-    /* ---- Load configuration ---- */
-    app_config_t cfg;
-    if (config_load(config_path, &cfg) != 0) {
+    /* ---- Gateway context ---- */
+    static gw_ctx_t gw;   /* large (retired nodes): not on the stack */
+    gw.cfg_path   = config_path;
+    gw.dry_run    = dry_run;
+    gw.start_ns   = now_ns();
+    gw.ov_channel = ov_channel;
+    gw.ov_repeat  = ov_repeat;
+    gw.ov_timeout = ov_timeout;
+    gw.ov_rate    = ov_rate;
+
+    /* ---- Load configuration (lenient at startup: problems are warnings) ---- */
+    gw.cfg = (app_config_t *)malloc(sizeof(app_config_t));
+    if (!gw.cfg || config_load(config_path, gw.cfg, &gw.cfg_json) != 0) {
         LOG_ERROR("Failed to load config from '%s'", config_path);
         return 1;
     }
+    gw_apply_overrides(&gw, gw.cfg);
+    config_print(gw.cfg);
 
-    if (ov_channel >= 0 && ov_channel <= 125) cfg.radio.channel      = (uint8_t)ov_channel;
-    if (ov_repeat  >= 0)                       cfg.radio.repeat_count = ov_repeat;
-    if (ov_timeout >= 0)                       cfg.sacn_timeout_ms    = (uint32_t)ov_timeout;
-    if (ov_rate) {
-        if      (strcmp(ov_rate, "250kbps") == 0) cfg.radio.data_rate = RADIO_RATE_250KBPS;
-        else if (strcmp(ov_rate, "2mbps")   == 0) cfg.radio.data_rate = RADIO_RATE_2MBPS;
-        else                                       cfg.radio.data_rate = RADIO_RATE_1MBPS;
-    }
-
-    config_print(&cfg);
-
-    if (cfg.num_universes == 0) { LOG_ERROR("No universes configured"); return 1; }
-    if (cfg.num_nodes     == 0) { LOG_WARN("No nodes configured"); }
-
-    /* ---- Gateway context ---- */
-    gw_ctx_t gw = {0};
-    gw.cfg = &cfg;
+    if (gw.cfg->num_universes == 0) { LOG_ERROR("No universes configured"); return 1; }
+    if (gw.cfg->num_nodes     == 0) { LOG_WARN("No nodes configured"); }
 
     pthread_mutex_init(&gw.mutex, NULL);
+    pthread_mutex_init(&gw.req_serial, NULL);
 
-    /* Use CLOCK_MONOTONIC for the condition variable */
+    /* Use CLOCK_MONOTONIC for the condition variables */
     pthread_condattr_t cattr;
     pthread_condattr_init(&cattr);
     pthread_condattr_setclock(&cattr, CLOCK_MONOTONIC);
     pthread_cond_init(&gw.cond, &cattr);
+    pthread_cond_init(&gw.req_cond, &cattr);
     pthread_condattr_destroy(&cattr);
 
-    /* Block SIGINT/SIGTERM before any thread is created (the sACN library
-     * threads inherit the mask) and hand them to the signal thread. */
+    /* Block SIGINT/SIGTERM/SIGHUP before any thread is created (the sACN
+     * library threads inherit the mask) and hand them to the signal thread. */
     sigset_t sigs;
     sigemptyset(&sigs);
     sigaddset(&sigs, SIGINT);
     sigaddset(&sigs, SIGTERM);
+    sigaddset(&sigs, SIGHUP);
     pthread_sigmask(SIG_BLOCK, &sigs, NULL);
 
-    pthread_t sig_tid;
-    if (pthread_create(&sig_tid, NULL, signal_thread, &gw) != 0) {
-        LOG_ERROR("Failed to create signal thread");
-        return 1;
-    }
-    pthread_detach(sig_tid);
-
     /* ---- Initialize sACN library ---- */
-    if (sacn_recv_init(cfg.sacn_timeout_ms) != 0) {
+    if (sacn_recv_init(gw.cfg->sacn_timeout_ms) != 0) {
         LOG_ERROR("sACN initialization failed");
         return 1;
     }
 
-    for (int i = 0; i < cfg.num_universes; i++) {
-        if (sacn_recv_add_universe(cfg.universes[i].id,
+    for (int i = 0; i < gw.cfg->num_universes; i++) {
+        if (sacn_recv_add_universe(gw.cfg->universes[i].id,
                                    on_universe_data,
                                    on_source_lost,
                                    &gw) != 0) {
             LOG_ERROR("Failed to create receiver for universe %u",
-                      cfg.universes[i].id);
+                      gw.cfg->universes[i].id);
         }
     }
 
     /* ---- Initialize radio ---- */
     if (dry_run) {
         LOG_INFO("*** DRY-RUN mode — radio disabled, TX will be logged only ***");
-    } else if (radio_init(&cfg.radio) != 0) {
+    } else if (radio_init(&gw.cfg->radio) != 0) {
         LOG_ERROR("Radio initialization failed");
         sacn_recv_deinit();
         return 1;
     }
 
+    /* ---- Control: signals, D-Bus (started once the radio is up) ---- */
+    pthread_t sig_tid;
+    if (pthread_create(&sig_tid, NULL, signal_thread, &gw) != 0) {
+        LOG_ERROR("Failed to create signal thread");
+        return 1;
+    }
+    pthread_detach(sig_tid);
+    dbus_start(&gw);
+
     LOG_INFO("Gateway running — %d node(s), %d universe(s). Ctrl-C to stop.",
-             cfg.num_nodes, cfg.num_universes);
+             gw.cfg->num_nodes, gw.cfg->num_universes);
 
     /* ---- Main loop ---- */
     /*
@@ -383,18 +533,16 @@ int main(int argc, char *argv[])
      *   - on_universe_data() signals changed DMX for at least one node
      *   - on_source_lost() signals a blackout for a universe
      *   - the earliest per-node refresh deadline is reached
+     *   - a configuration change is requested (applied between bursts)
      *   - signal_thread() requests shutdown
      * The TX queue is built under the lock and transmitted outside it.
      */
 
-    node_packet_v1_t tx_queue[CONFIG_MAX_NODES];
-    int64_t          tx_since[CONFIG_MAX_NODES];  /* dirty_since_ns, 0 = refresh/off */
-    const int64_t    refresh_ns   = (int64_t)cfg.refresh_interval_ms * 1000000LL;
-    const int64_t    coalesce_ns  = (int64_t)cfg.coalesce_ms * 1000000LL;
+    node_packet_v1_t tx_queue[2 * CONFIG_MAX_NODES];   /* nodes + retired nodes */
+    int64_t          tx_since[2 * CONFIG_MAX_NODES];   /* dirty_since_ns, 0 = refresh/off */
     const int64_t    stats_ivl_ns = (int64_t)stats_ivl * 1000000000LL;
     int64_t          stats_ref    = now_ns();
 
-    const int        sync_count   = cfg.radio.sync_count > 0 ? cfg.radio.sync_count : 0;
     node_packet_v1_t sync_pkt;
     uint8_t          sync_seq     = 0;
     int64_t          last_sync_ns = 0;   /* 0: send a keepalive right away */
@@ -403,13 +551,25 @@ int main(int argc, char *argv[])
 
         pthread_mutex_lock(&gw.mutex);
 
+        if (gw.req_state == REQ_WAITING && gw.req_cfg) {
+            pthread_mutex_unlock(&gw.mutex);
+            apply_pending_config(&gw);
+            continue;
+        }
+
+        /* Settings of the active configuration (only this thread swaps it) */
+        app_config_t *cfg = gw.cfg;
+        const int64_t refresh_ns  = (int64_t)cfg->refresh_interval_ms * 1000000LL;
+        const int64_t coalesce_ns = (int64_t)cfg->coalesce_ms * 1000000LL;
+        const int     sync_count  = cfg->radio.sync_count > 0 ? cfg->radio.sync_count : 0;
+
         if (!gw.pending && g_running) {
             /* Sleep until the next node is due for a refresh (at most one
              * refresh interval, which also paces the statistics output). */
             int64_t now      = now_ns();
             int64_t deadline = now + refresh_ns;
-            for (int i = 0; i < cfg.num_nodes; i++) {
-                const node_state_t *nd = &cfg.nodes[i];
+            for (int i = 0; i < cfg->num_nodes; i++) {
+                const node_state_t *nd = &cfg->nodes[i];
                 if (nd->initialized && nd->last_tx_ns + refresh_ns < deadline)
                     deadline = nd->last_tx_ns + refresh_ns;
             }
@@ -428,7 +588,7 @@ int main(int argc, char *argv[])
         /* Frame coalescing: let the rest of the controller frame arrive.
          * Changes that waited during the previous burst are already older
          * than the window and go out at once. */
-        while (gw.pending && g_running && coalesce_ns > 0) {
+        while (gw.pending && g_running && coalesce_ns > 0 && gw.req_state != REQ_WAITING) {
             int64_t until = gw.pending_since_ns + coalesce_ns;
             if (now_ns() >= until)
                 break;
@@ -443,14 +603,24 @@ int main(int argc, char *argv[])
             pthread_mutex_unlock(&gw.mutex);
             break;
         }
+        if (gw.req_state == REQ_WAITING && gw.req_cfg) {
+            pthread_mutex_unlock(&gw.mutex);
+            continue;   /* apply the new configuration first */
+        }
 
         /* Snapshot what has to be sent: blackouts, changes, due refreshes */
         gw.pending = 0;
         int     tx_count = 0;
         int64_t now      = now_ns();
 
-        for (int i = 0; i < cfg.num_nodes; i++) {
-            node_state_t *nd = &cfg.nodes[i];
+        for (int i = 0; i < gw.num_retired; i++) {
+            tx_since[tx_count] = 0;
+            node_build_off_packet(&gw.retired[i], &tx_queue[tx_count++]);
+        }
+        gw.num_retired = 0;
+
+        for (int i = 0; i < cfg->num_nodes; i++) {
+            node_state_t *nd = &cfg->nodes[i];
             tx_since[tx_count] = 0;
             if (nd->off_pending) {
                 node_build_off_packet(nd, &tx_queue[tx_count++]);
@@ -488,7 +658,7 @@ int main(int argc, char *argv[])
 
         /* --- Statistics --- */
         if (tx_count > 0) {
-            int repeats = (cfg.radio.repeat_count > 0) ? cfg.radio.repeat_count : 0;
+            int repeats = (cfg->radio.repeat_count > 0) ? cfg->radio.repeat_count : 0;
             stats_burst((uint64_t)tx_count * (uint64_t)(1 + repeats) +
                         (uint64_t)(with_sync ? sync_count : 0), now - burst_start);
             for (int i = 0; i < tx_count; i++)
@@ -503,20 +673,36 @@ int main(int argc, char *argv[])
 
     /* ---- Graceful shutdown ---- */
     LOG_INFO("Shutting down...");
+    dbus_stop();
+
+    /* A request that arrived meanwhile is answered, not left hanging */
+    pthread_mutex_lock(&gw.mutex);
+    if (gw.req_state == REQ_WAITING) {
+        free(gw.req_cfg);
+        free(gw.req_json);
+        gw.req_cfg    = NULL;
+        gw.req_json   = NULL;
+        gw.req_result = -2;
+        snprintf(gw.req_msg, sizeof(gw.req_msg), "gateway shutting down");
+        gw.req_state  = REQ_DONE;
+        pthread_cond_broadcast(&gw.req_cond);
+    }
+    pthread_mutex_unlock(&gw.mutex);
+
     if (!dry_run) {
         LOG_INFO("Sending blackout...");
+        app_config_t *cfg = gw.cfg;
         node_packet_v1_t off[CONFIG_MAX_NODES];
-        for (int i = 0; i < cfg.num_nodes; i++)
-            node_build_off_packet(&cfg.nodes[i], &off[i]);
+        for (int i = 0; i < cfg->num_nodes; i++)
+            node_build_off_packet(&cfg->nodes[i], &off[i]);
         node_packet_v1_t sync;
         node_build_sync_packet(++sync_seq, &sync);
-        radio_send_burst(off, cfg.num_nodes, sizeof(off[0]), &sync, sync_count);
+        radio_send_burst(off, cfg->num_nodes, sizeof(off[0]), &sync,
+                         cfg->radio.sync_count > 0 ? cfg->radio.sync_count : 0);
     }
 
     sacn_recv_deinit();
     if (!dry_run) radio_close();
-    pthread_cond_destroy(&gw.cond);
-    pthread_mutex_destroy(&gw.mutex);
 
     stats_print();
     LOG_INFO("Goodbye.");

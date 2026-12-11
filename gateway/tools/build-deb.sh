@@ -11,6 +11,7 @@
 # Package layout:
 #   /usr/bin/orchgateway
 #   /usr/lib/systemd/system/orchgateway.service
+#   /usr/share/dbus-1/system.d/org.orchestra.Gateway1.conf   D-Bus policy
 #   /usr/share/orchgateway/orchgateway.json   default config (copied to
 #                                             /etc/orchgateway.json by postinst
 #                                             if absent, pins set for RPi)
@@ -29,8 +30,8 @@ GW=$(cd "$(dirname "$0")/.." && pwd)
 REPO=$(cd "$GW/.." && pwd)
 PKG=orchgateway
 
-VERSION=$(sed -n 's/^#define APP_VERSION "\(.*\)"/\1/p' "$GW/src/main.c")
-[ -n "$VERSION" ] || { echo "APP_VERSION not found in src/main.c" >&2; exit 1; }
+VERSION=$(sed -n 's/^#define APP_VERSION "\(.*\)"/\1/p' "$GW/src/version.h")
+[ -n "$VERSION" ] || { echo "APP_VERSION not found in src/version.h" >&2; exit 1; }
 
 if [ -z "${DEB_MAINTAINER:-}" ]; then
     name=$(git -C "$REPO" config user.name 2>/dev/null || true)
@@ -41,7 +42,7 @@ fi
 # Highest GLIBC symbol version required by the binary
 GLIBC=$("$OBJDUMP" -T "$BIN" 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' \
         | sort -uV | tail -1)
-DEPENDS="libc6${GLIBC:+ (>= $GLIBC)}"
+DEPENDS="libc6${GLIBC:+ (>= $GLIBC)}, libsystemd0 (>= 243), dbus"
 
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
@@ -56,6 +57,8 @@ sed 's|/usr/local/bin/orchgateway|/usr/bin/orchgateway|' \
     "$GW/systemd/orchgateway.service" > "$ROOT/usr/lib/systemd/system/orchgateway.service"
 chmod 644 "$ROOT/usr/lib/systemd/system/orchgateway.service"
 
+install -D -m 644 "$GW/dbus/org.orchestra.Gateway1.conf" \
+    "$ROOT/usr/share/dbus-1/system.d/org.orchestra.Gateway1.conf"
 install -D -m 644 "$GW/resources/default_config.json" "$ROOT/usr/share/orchgateway/orchgateway.json"
 install -D -m 755 "$GW/tools/nrf24-check.py" "$ROOT/usr/share/orchgateway/tools/nrf24-check.py"
 install -D -m 755 "$GW/tools/sacn-bench.py"  "$ROOT/usr/share/orchgateway/tools/sacn-bench.py"
@@ -86,7 +89,9 @@ Description: Orchestra wireless LED gateway (sACN to nRF24L01+)
  NRF24L01+ radio packets to up to 60 wearable RF-Nano LED nodes.
  .
  Statically linked against RF24, sACN/EtcPal, cJSON and libstdc++.
- Runs as a systemd service configured by /etc/orchgateway.json.
+ Runs as a systemd service configured by /etc/orchgateway.json, which can be
+ changed live through the org.orchestra.Gateway1 D-Bus interface (members of
+ the orchgateway group) or reloaded with systemctl reload.
 EOF
 
 cat > "$ROOT/DEBIAN/postinst" <<'EOF'
@@ -95,6 +100,16 @@ set -e
 CONF=/etc/orchgateway.json
 
 if [ "$1" = "configure" ]; then
+    # Group allowed to use the D-Bus control interface
+    if ! getent group orchgateway >/dev/null; then
+        addgroup --system orchgateway >/dev/null 2>&1 || groupadd --system orchgateway
+    fi
+    if [ -d /run/dbus ]; then
+        # Load the policy now (dbus-daemon also notices new files itself)
+        dbus-send --system --type=method_call --dest=org.freedesktop.DBus \
+            / org.freedesktop.DBus.ReloadConfig >/dev/null 2>&1 || true
+    fi
+
     # The config is not a dpkg conffile: it is created once, then left alone
     # (kept on upgrade and remove, deleted on purge).
     if [ ! -e "$CONF" ]; then
@@ -133,7 +148,10 @@ if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
 fi
 if [ "$1" = "purge" ]; then
-    rm -f /etc/orchgateway.json
+    rm -f /etc/orchgateway.json /etc/orchgateway.json.bak
+    if getent group orchgateway >/dev/null; then
+        delgroup --system orchgateway >/dev/null 2>&1 || groupdel orchgateway || true
+    fi
 fi
 exit 0
 EOF

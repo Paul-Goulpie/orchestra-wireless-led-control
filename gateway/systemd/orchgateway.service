@@ -7,6 +7,9 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/orchgateway --config /etc/orchgateway.json
+# Apply the configuration file without restarting (invalid file: kept running
+# with the previous configuration, problems in the journal)
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5s
 

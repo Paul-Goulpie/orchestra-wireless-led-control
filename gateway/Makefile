@@ -84,6 +84,10 @@ SACN_INC     := $(CROSS_DEPS_DIR)/include
 SACN_LIB     := $(CROSS_DEPS_DIR)/lib
 CJSON_CFLAGS := -I$(CROSS_DEPS_DIR)/include
 CJSON_LIBS   := $(CROSS_DEPS_DIR)/lib/libcjson.a
+# libsystemd (sd-bus) stays dynamic. Its own dependencies (libcap, lz4,
+# zstd, gcrypt...) are on every target but not here: don't resolve them.
+SYSTEMD_CFLAGS := -I$(CROSS_DEPS_DIR)/include
+SYSTEMD_LIBS   := -L$(CROSS_DEPS_DIR)/lib -lsystemd -Wl,--allow-shlib-undefined
 LDFLAGS_EXTRA := -static-libstdc++ -static-libgcc
 else
 # RF24
@@ -97,6 +101,10 @@ SACN_LIB := /usr/local/lib
 # cJSON (system package)
 CJSON_CFLAGS := $(shell pkg-config --cflags libcjson 2>/dev/null)
 CJSON_LIBS   := $(shell pkg-config --libs   libcjson 2>/dev/null || echo -lcjson)
+
+# libsystemd (sd-bus): D-Bus control interface
+SYSTEMD_CFLAGS := $(shell pkg-config --cflags libsystemd 2>/dev/null)
+SYSTEMD_LIBS   := $(shell pkg-config --libs   libsystemd 2>/dev/null || echo -lsystemd)
 LDFLAGS_EXTRA :=
 endif
 
@@ -116,9 +124,13 @@ check-deps:
 ifndef CROSS_DEPS
 	@pkg-config --exists libcjson 2>/dev/null || \
 	  { echo "ERROR: cJSON not found. Install: sudo apt-get install libcjson-dev"; exit 1; }
+	@pkg-config --exists libsystemd 2>/dev/null || \
+	  { echo "ERROR: libsystemd not found. Install: sudo apt-get install libsystemd-dev"; exit 1; }
 else
 	@test -f $(CJSON_LIBS) || \
 	  { echo "ERROR: $(CJSON_LIBS) not found. Run tools/build-cross-deps.sh"; exit 1; }
+	@test -f $(CROSS_DEPS_DIR)/include/systemd/sd-bus.h || \
+	  { echo "ERROR: sd-bus.h not found in $(CROSS_DEPS). Run tools/build-cross-deps.sh"; exit 1; }
 endif
 	@test -n "$(RF24_INC)" || \
 	  { echo "ERROR: RF24 headers not found. See gateway/docs/INSTALL.md"; exit 1; }
@@ -141,7 +153,7 @@ $(RESOURCE_H): $(RESOURCE_JSON)
 
 $(BUILD_DIR)/%.o: $(SRC_DIR)/%.c $(RESOURCE_H)
 	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(CJSON_CFLAGS) \
+	$(CC) $(CFLAGS) $(CJSON_CFLAGS) $(SYSTEMD_CFLAGS) \
 	      -I$(SRC_DIR) -I$(SACN_INC) \
 	      -MMD -MP -c $< -o $@
 
@@ -162,6 +174,7 @@ $(BUILD_DIR)/$(APP): $(OBJS)
 	       -L$(SACN_LIB) -lsACN -lEtcPal \
 	       $(RF24_LIBS) \
 	       $(CJSON_LIBS) \
+	       $(SYSTEMD_LIBS) \
 	       -lpthread -lm -lrt $(LDFLAGS_EXTRA) $(LD_OPT) \
 	       -o $@
 	@echo "Built: $@"
