@@ -70,6 +70,7 @@ func main() {
 	if *demo {
 		d := NewDemo()
 		gw, logs = d, d
+		hostInfo = d.HostInfo
 		log.Printf("DEMO mode: simulated gateway")
 	} else {
 		real := NewGateway()

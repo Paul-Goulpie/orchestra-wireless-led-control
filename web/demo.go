@@ -60,6 +60,15 @@ func (d *Demo) overrides() (blackout bool, pattern string, pLeft interface{}, id
 	return d.blackout, d.pattern, pLeft, d.identify, iLeft
 }
 
+// HostInfo simulates a Raspberry Pi 3 (see hostInfo)
+func (d *Demo) HostInfo() HostInfo {
+	t := time.Since(d.start).Seconds()
+	temp := 47.5 + 2*math.Sin(t/20)
+	return HostInfo{Hostname: "rpi3b", Model: "Raspberry Pi 3 Model B Rev 1.2",
+		UptimeS: 3*86400 + 5*3600 + int64(t), Load1: 0.42 + 0.1*math.Sin(t/7), CPUs: 4, TempC: &temp,
+		MemTotalM: 906, MemAvailM: 702, Addresses: []string{"eth0 192.168.40.139"}}
+}
+
 func (d *Demo) Identify(address uint8, seconds uint32) error {
 	d.mu.Lock()
 	d.identify, d.identifyUntil = int(address), time.Now().Add(time.Duration(seconds)*time.Second)
@@ -67,7 +76,11 @@ func (d *Demo) Identify(address uint8, seconds uint32) error {
 		d.identify = 0
 	}
 	d.mu.Unlock()
-	d.log("INF", fmt.Sprintf("Identify node %d for %d s", address, seconds))
+	if seconds == 0 {
+		d.log("INF", "Identify stopped")
+	} else {
+		d.log("INF", fmt.Sprintf("Identify node %d for %d s", address, seconds))
+	}
 	return nil
 }
 
@@ -96,7 +109,7 @@ func (d *Demo) SetTestPattern(name string, seconds uint32) error {
 
 func NewDemo() *Demo {
 	d := &Demo{cfg: demoConfig, start: time.Now(), changes: make(chan uint32, 8), logCh: make(chan LogEntry, 64)}
-	d.log("INF", "orchgateway v1.6.0 starting (demo)")
+	d.log("INF", "orchgateway v1.8.1 starting (demo)")
 	d.log("INF", "Radio OK — chip=nRF24L01+ channel=76 rate=250kbps pa=low")
 	d.log("INF", "Gateway running — 60 node(s), 4 universe(s).")
 	go func() {
@@ -165,7 +178,7 @@ func (d *Demo) Status() (json.RawMessage, error) {
 	}
 	wave := 0.5 + 0.5*math.Sin(up/6)
 	st := map[string]interface{}{
-		"version": "1.6.0 (demo)", "uptime_s": int(up), "dry_run": false,
+		"version": "1.8.1", "uptime_s": int(up), "dry_run": false,
 		"config_path": "/etc/orchgateway.json", "config_generation": d.gen,
 		"radio": map[string]interface{}{"chip": "nRF24L01+", "channel": c.Radio.Channel,
 			"data_rate": c.Radio.Rate, "pa_level": c.Radio.PA, "repeat_count": c.Radio.Repeat, "sync_count": c.Radio.Sync},

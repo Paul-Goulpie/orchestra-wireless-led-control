@@ -247,7 +247,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		gatewayError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{"gateway": st, "host": ReadHostInfo()})
+	writeJSON(w, http.StatusOK, map[string]interface{}{"gateway": st, "host": hostInfo()})
 }
 
 func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {

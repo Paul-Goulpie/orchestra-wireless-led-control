@@ -29,6 +29,10 @@ func readTrim(path string) string {
 	return strings.TrimSpace(strings.TrimRight(string(b), "\x00"))
 }
 
+// hostInfo is replaced by a simulated Raspberry Pi in demo mode, so that
+// the developer's machine (name, interfaces) never shows in the UI
+var hostInfo = ReadHostInfo
+
 func ReadHostInfo() HostInfo {
 	h := HostInfo{Model: readTrim("/proc/device-tree/model")}
 	h.Hostname, _ = os.Hostname()

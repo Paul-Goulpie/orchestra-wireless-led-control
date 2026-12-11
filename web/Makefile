@@ -33,7 +33,7 @@ endif
 GO_SRCS := $(wildcard *.go) go.mod go.sum
 UI_SRCS := $(shell find ui/src ui/public -type f 2>/dev/null) ui/index.html ui/vite.config.js ui/package.json
 
-.PHONY: all ui dev deb clean
+.PHONY: all ui dev deb screenshots clean
 
 all: $(OUT_DIR)/orchgateway-web
 
@@ -57,6 +57,11 @@ deb: $(OUT_DIR)/orchgateway-web
 
 dev: ui/node_modules
 	cd ui && npm run dev
+
+# Regenerate docs/images/web/*.png from the demo (needs google-chrome)
+screenshots:
+	$(MAKE) ARCH=
+	tools/screenshots.sh
 
 clean:
 	rm -rf build ui/dist

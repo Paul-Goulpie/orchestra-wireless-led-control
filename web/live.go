@@ -88,7 +88,7 @@ type liveStatus struct {
 }
 
 func (h *Hub) pollStatus() {
-	st := liveStatus{Host: ReadHostInfo(), Time: time.Now().UnixMilli()}
+	st := liveStatus{Host: hostInfo(), Time: time.Now().UnixMilli()}
 	if h.Locked != nil {
 		st.Locked = h.Locked()
 	}

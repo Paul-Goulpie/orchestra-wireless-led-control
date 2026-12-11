@@ -4,8 +4,8 @@
     "spi_speed_hz": 10000000,
     "ce_pin": 0,
     "channel": 76,
-    "data_rate": "1mbps",
-    "pa_level": "max",
+    "data_rate": "250kbps",
+    "pa_level": "low",
     "repeat_count": 1,
     "irq_pin": 70,
     "sync_count": 3
