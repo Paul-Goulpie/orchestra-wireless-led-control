@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const version = "1.2.0"
+const version = "1.2.1"
 
 //go:embed all:ui/dist
 var uiFiles embed.FS
