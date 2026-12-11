@@ -42,6 +42,17 @@ void node_build_packet(node_state_t *node, node_packet_v1_t *pkt)
     pkt->dst_addr = node->address;
     pkt->frame_id = node->frame_id;
     memcpy(pkt->rgb, node->rgb, NODE_CHANNELS);
+    memcpy(node->sent_rgb, node->rgb, NODE_CHANNELS);
+}
+
+void node_build_packet_rgb(node_state_t *node, const uint8_t *rgb,
+                           node_packet_v1_t *pkt)
+{
+    node->frame_id++;
+    pkt->dst_addr = node->address;
+    pkt->frame_id = node->frame_id;
+    memcpy(pkt->rgb, rgb, NODE_CHANNELS);
+    memcpy(node->sent_rgb, rgb, NODE_CHANNELS);
 }
 
 void node_build_off_packet(node_state_t *node, node_packet_v1_t *pkt)
@@ -50,6 +61,7 @@ void node_build_off_packet(node_state_t *node, node_packet_v1_t *pkt)
     pkt->dst_addr = node->address;
     pkt->frame_id = node->frame_id;
     memset(pkt->rgb, 0, NODE_CHANNELS);
+    memset(node->sent_rgb, 0, NODE_CHANNELS);
 }
 
 void node_build_sync_packet(uint8_t seq, node_packet_v1_t *pkt)

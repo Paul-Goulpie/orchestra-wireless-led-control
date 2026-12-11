@@ -47,6 +47,9 @@ typedef struct {
     bool     off_pending;         /* blackout packet to send (source lost) */
     int64_t  last_tx_ns;          /* CLOCK_MONOTONIC time of last transmission */
     int64_t  dirty_since_ns;      /* CLOCK_MONOTONIC time the pending change arrived */
+
+    uint8_t  sent_rgb[NODE_CHANNELS]; /* content of the last transmitted packet */
+    bool     overridden;          /* last packet came from an override (override.h) */
 } node_state_t;
 
 /*
@@ -65,6 +68,11 @@ bool node_apply_dmx(node_state_t  *node,
 
 /* Build a radio packet reflecting current node RGB state. */
 void node_build_packet(node_state_t *node, node_packet_v1_t *pkt);
+
+/* Build a packet with the given RGB content instead of the node buffer
+ * (overrides), leaving the DMX buffer untouched. */
+void node_build_packet_rgb(node_state_t *node, const uint8_t *rgb,
+                           node_packet_v1_t *pkt);
 
 /* Build an all-off (blackout) radio packet. */
 void node_build_off_packet(node_state_t *node, node_packet_v1_t *pkt);
