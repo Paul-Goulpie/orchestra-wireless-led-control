@@ -15,11 +15,13 @@ Can also be compiled natively on Raspberry Pi OS.
 sudo apt-get install build-essential xxd
 ```
 
-### 2. cJSON
+### 2. cJSON and libsystemd
 
 ```bash
-sudo apt-get install libcjson-dev
+sudo apt-get install libcjson-dev libsystemd-dev
 ```
+
+libsystemd provides sd-bus for the D-Bus control interface.
 
 ### 3. RF24 library
 
@@ -169,6 +171,61 @@ sudo systemctl enable --now orchgateway
 sudo systemctl status orchgateway
 sudo journalctl -u orchgateway -f
 ```
+
+---
+
+## Changing the configuration live
+
+The gateway applies a new configuration without restarting, between two
+radio bursts:
+
+- RF settings (channel, data rate, PA, repeats, SYNC) are rewritten in
+  place; a change of SPI device/speed, CE or IRQ line re-initializes the
+  radio (if that fails, the previous settings are restored).
+- Node state is kept by address. A node whose universe/channels changed, or
+  that was removed, gets a blackout; the controller's next frame lights it.
+- sACN receivers are added/removed to match the universe list.
+
+A configuration is **validated strictly** before being applied: any problem
+(unknown key, value out of range, duplicate address, node on an unknown
+universe, channels past slot 512...) rejects it and the running
+configuration stays untouched. At startup the same problems are only
+warnings, so that a hand-edited file never keeps the gateway from starting.
+
+```bash
+orchgateway --check-config /etc/orchgateway.json   # validate a file (exit 0 = valid)
+sudo systemctl reload orchgateway                  # apply the file (SIGHUP)
+```
+
+### D-Bus control interface
+
+The gateway serves `org.orchestra.Gateway1` on the system bus (object
+`/org/orchestra/Gateway1`). Root and members of the `orchgateway` group
+(created by the package) may call it.
+
+| Member | Signature | |
+|---|---|---|
+| `GetConfig()` | → `s` | active configuration (JSON text) |
+| `GetStatus()` | → `s` | version, radio, cumulative counters, universes and their sACN source (JSON) |
+| `GetNodes()` | → `s` | node mapping and current RGB, as sent (JSON) |
+| `ValidateConfig(s json)` | → `as` | problems found, empty if valid |
+| `ApplyConfig(s json)` | → `b as` | validate, save to the config file (previous one kept as `.bak`), apply; `b` = applied |
+| `Reload()` | → `b as` | re-read the config file and apply it |
+| `Version` | property `s` | |
+| `ConfigGeneration` | property `u` | incremented at each applied configuration |
+| `ConfigChanged(u)` | signal | emitted after each applied configuration |
+
+```bash
+O="org.orchestra.Gateway1 /org/orchestra/Gateway1 org.orchestra.Gateway1"
+sudo busctl call $O GetStatus
+sudo busctl call $O ApplyConfig s "$(cat new-config.json)"
+sudo busctl monitor --match "type=signal,interface=org.orchestra.Gateway1"
+```
+
+Counters in `GetStatus` are cumulative: compute rates from the difference
+between two calls. Without a system bus (or without the policy file
+`/usr/share/dbus-1/system.d/org.orchestra.Gateway1.conf`) the gateway runs
+normally, with a warning, and only SIGHUP reloads are available.
 
 ---
 
