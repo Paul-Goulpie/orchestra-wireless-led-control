@@ -17,6 +17,10 @@
  *   ApplyConfig(s)       -> b, as   validate, save, apply; b = applied,
  *                                   as = problems or outcome message
  *   Reload()             -> b, as   re-read the configuration file
+ *   Identify(y address, u seconds)    blink a node white (0 s = stop)
+ *   SetBlackout(b on)                  every node off, DMX ignored
+ *   SetTestPattern(s name, u seconds)  off, white, red, green, blue, rainbow,
+ *                                      chase, address (0 s = until stopped)
  *   property Version     s
  *   property ConfigGeneration u     changes at each applied configuration
  *   signal ConfigChanged(u generation)

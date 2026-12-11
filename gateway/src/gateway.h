@@ -15,6 +15,7 @@
 #include <stdint.h>
 
 #include "config.h"
+#include "override.h"
 
 typedef enum {
     REQ_IDLE = 0,
@@ -32,6 +33,8 @@ typedef struct {
 
     int             pending;          /* a node is dirty or has a blackout to send */
     int64_t         pending_since_ns; /* when pending last went 0 -> 1 */
+
+    override_t      ov;             /* identify / blackout / test pattern */
 
     /* Nodes removed by a configuration change: blacked out once, then dropped */
     node_state_t    retired[CONFIG_MAX_NODES];
@@ -75,6 +78,16 @@ int gw_apply_json(gw_ctx_t *gw, const char *json, int persist,
 
 /* Re-read the configuration file and apply it (see gw_apply_json). */
 int gw_reload(gw_ctx_t *gw, config_issues_t *iss, char *msg, size_t msg_len);
+
+/*
+ * Output overrides (applied by the main thread on top of DMX).
+ * gw_identify: blink node `address` for `seconds` (0 = stop); -1 if no
+ * such node. gw_set_pattern: `name` from override.h ("off" stops), for
+ * `seconds` (0 = until stopped); -1 if unknown.
+ */
+int  gw_identify(gw_ctx_t *gw, int address, uint32_t seconds);
+void gw_set_blackout(gw_ctx_t *gw, int on);
+int  gw_set_pattern(gw_ctx_t *gw, const char *name, uint32_t seconds);
 
 /* malloc'ed JSON documents for the control interface (NULL on error) */
 char *gw_config_json(gw_ctx_t *gw);   /* active configuration source text */

@@ -139,6 +139,40 @@ static int m_reload(sd_bus_message *m, void *ud, sd_bus_error *e)
     return reply_result(m, rc == 0, &iss, msg);
 }
 
+static int m_identify(sd_bus_message *m, void *ud, sd_bus_error *e)
+{
+    uint8_t  addr;
+    uint32_t seconds;
+    int r = sd_bus_message_read(m, "yu", &addr, &seconds);
+    if (r < 0) return r;
+    if (gw_identify((gw_ctx_t *)ud, addr, seconds) != 0)
+        return sd_bus_error_setf(e, INTERFACE ".Error.UnknownNode", "no node with address %u", addr);
+    return sd_bus_reply_method_return(m, "");
+}
+
+static int m_blackout(sd_bus_message *m, void *ud, sd_bus_error *e)
+{
+    (void)e;
+    int on;
+    int r = sd_bus_message_read(m, "b", &on);
+    if (r < 0) return r;
+    gw_set_blackout((gw_ctx_t *)ud, on);
+    return sd_bus_reply_method_return(m, "");
+}
+
+static int m_pattern(sd_bus_message *m, void *ud, sd_bus_error *e)
+{
+    const char *name;
+    uint32_t    seconds;
+    int r = sd_bus_message_read(m, "su", &name, &seconds);
+    if (r < 0) return r;
+    if (gw_set_pattern((gw_ctx_t *)ud, name, seconds) != 0)
+        return sd_bus_error_setf(e, INTERFACE ".Error.UnknownPattern",
+                                 "unknown pattern '%s' (off, white, red, green, blue, rainbow, chase, address)",
+                                 name);
+    return sd_bus_reply_method_return(m, "");
+}
+
 static int p_version(sd_bus *bus, const char *path, const char *iface,
                      const char *prop, sd_bus_message *reply, void *ud,
                      sd_bus_error *e)
@@ -172,6 +206,12 @@ static const sd_bus_vtable g_vtable[] = {
     SD_BUS_METHOD_WITH_ARGS("Reload", SD_BUS_NO_ARGS,
                             SD_BUS_RESULT("b", applied, "as", messages),
                             m_reload, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD_WITH_ARGS("Identify", SD_BUS_ARGS("y", address, "u", seconds), SD_BUS_NO_RESULT,
+                            m_identify, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD_WITH_ARGS("SetBlackout", SD_BUS_ARGS("b", on), SD_BUS_NO_RESULT,
+                            m_blackout, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD_WITH_ARGS("SetTestPattern", SD_BUS_ARGS("s", name, "u", seconds), SD_BUS_NO_RESULT,
+                            m_pattern, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_PROPERTY("Version", "s", p_version, 0, SD_BUS_VTABLE_PROPERTY_CONST),
     SD_BUS_PROPERTY("ConfigGeneration", "u", p_generation, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
     SD_BUS_SIGNAL_WITH_ARGS("ConfigChanged", SD_BUS_ARGS("u", generation), 0),

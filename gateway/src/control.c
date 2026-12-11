@@ -157,6 +157,78 @@ int gw_reload(gw_ctx_t *gw, config_issues_t *iss, char *msg, size_t msg_len)
     return rc;
 }
 
+/* -----------------------------------------------------------------------
+ * Overrides
+ * --------------------------------------------------------------------- */
+
+#define OVERRIDE_MAX_S 3600
+
+static void wake_main(gw_ctx_t *gw)
+{
+    if (!gw->pending)
+        gw->pending_since_ns = gw_now_ns();
+    gw->pending = 1;
+    pthread_cond_signal(&gw->cond);
+}
+
+int gw_identify(gw_ctx_t *gw, int address, uint32_t seconds)
+{
+    if (seconds > OVERRIDE_MAX_S) seconds = OVERRIDE_MAX_S;
+    pthread_mutex_lock(&gw->mutex);
+    int found = 0;
+    for (int i = 0; i < gw->cfg->num_nodes; i++)
+        if (gw->cfg->nodes[i].address == address) found = 1;
+    if (found || seconds == 0) {
+        int64_t now = gw_now_ns();
+        if (seconds) {
+            gw->ov.identify_addr     = (uint8_t)address;
+            gw->ov.identify_until_ns = now + (int64_t)seconds * 1000000000LL;
+            gw->ov.epoch_ns          = now;   /* blink starts lit */
+        } else if (gw->ov.identify_addr == address || address == 0) {
+            gw->ov.identify_addr = 0;
+        }
+        wake_main(gw);
+    }
+    pthread_mutex_unlock(&gw->mutex);
+    if (!found && seconds) return -1;
+    if (seconds)
+        LOG_INFO("Identify node %d for %u s", address, seconds);
+    else
+        LOG_INFO("Identify stopped");
+    return 0;
+}
+
+void gw_set_blackout(gw_ctx_t *gw, int on)
+{
+    pthread_mutex_lock(&gw->mutex);
+    int changed = gw->ov.blackout != !!on;
+    gw->ov.blackout = !!on;
+    wake_main(gw);
+    pthread_mutex_unlock(&gw->mutex);
+    if (changed)
+        LOG_WARN("Blackout %s", on ? "ON — DMX output suspended" : "off — DMX output restored");
+}
+
+int gw_set_pattern(gw_ctx_t *gw, const char *name, uint32_t seconds)
+{
+    int p = pattern_from_name(name);
+    if (p < 0) return -1;
+    if (seconds > OVERRIDE_MAX_S) seconds = OVERRIDE_MAX_S;
+    pthread_mutex_lock(&gw->mutex);
+    int64_t now = gw_now_ns();
+    gw->ov.pattern          = (pattern_t)p;
+    gw->ov.pattern_until_ns = (p && seconds) ? now + (int64_t)seconds * 1000000000LL : 0;
+    gw->ov.epoch_ns         = now;
+    wake_main(gw);
+    pthread_mutex_unlock(&gw->mutex);
+    if (p)
+        LOG_WARN("Test pattern '%s'%s — DMX output suspended", pattern_name((pattern_t)p),
+                 seconds ? "" : " until stopped");
+    else
+        LOG_WARN("Test pattern off — DMX output restored");
+    return 0;
+}
+
 uint32_t gw_config_generation(gw_ctx_t *gw)
 {
     pthread_mutex_lock(&gw->mutex);
@@ -209,6 +281,21 @@ char *gw_status_json(gw_ctx_t *gw)
     cJSON_AddNumberToObject(radio, "repeat_count", c->radio.repeat_count);
     cJSON_AddNumberToObject(radio, "sync_count", c->radio.sync_count);
     cJSON_AddNumberToObject(root, "num_nodes", c->num_nodes);
+    {
+        override_t ov = gw->ov;
+        override_update(&ov, now);
+        cJSON *o = cJSON_AddObjectToObject(root, "override");
+        cJSON_AddBoolToObject(o, "blackout", ov.blackout);
+        cJSON_AddStringToObject(o, "pattern", pattern_name(ov.pattern));
+        if (ov.pattern && ov.pattern_until_ns)
+            cJSON_AddNumberToObject(o, "pattern_remaining_s",
+                                    (double)((ov.pattern_until_ns - now + 999999999LL) / 1000000000LL));
+        else
+            cJSON_AddNullToObject(o, "pattern_remaining_s");
+        cJSON_AddNumberToObject(o, "identify", ov.identify_addr);
+        cJSON_AddNumberToObject(o, "identify_remaining_s", ov.identify_addr ?
+                                (double)((ov.identify_until_ns - now + 999999999LL) / 1000000000LL) : 0);
+    }
     uint32_t timeout_ms = c->sacn_timeout_ms;
     int      nuniv      = c->num_universes;
     universe_cfg_t univs[CONFIG_MAX_UNIVERSES];
@@ -273,9 +360,9 @@ char *gw_nodes_json(gw_ctx_t *gw)
         const node_state_t *n = &c->nodes[i];
         char rgb[NODE_CHANNELS * 2 + 1];
         int  len = n->num_leds * 3;
-        for (int k = 0; k < len; k++) {
-            rgb[2 * k]     = HEX[n->rgb[k] >> 4];
-            rgb[2 * k + 1] = HEX[n->rgb[k] & 15];
+        for (int k = 0; k < len; k++) {   /* as transmitted (overrides included) */
+            rgb[2 * k]     = HEX[n->sent_rgb[k] >> 4];
+            rgb[2 * k + 1] = HEX[n->sent_rgb[k] & 15];
         }
         rgb[2 * len] = '\0';
 
@@ -286,6 +373,7 @@ char *gw_nodes_json(gw_ctx_t *gw)
         cJSON_AddNumberToObject(o, "dmx_start", n->dmx_start);
         cJSON_AddNumberToObject(o, "num_leds", n->num_leds);
         cJSON_AddBoolToObject(o, "active", n->initialized);
+        cJSON_AddBoolToObject(o, "overridden", n->overridden);
         cJSON_AddStringToObject(o, "rgb", rgb);
         if (n->last_tx_ns)
             cJSON_AddNumberToObject(o, "last_tx_ms_ago", (double)((now - n->last_tx_ns) / 1000000LL));

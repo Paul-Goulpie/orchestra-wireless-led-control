@@ -56,6 +56,7 @@
 #include "config.h"
 #include "gateway.h"
 #include "dbus.h"
+#include "override.h"
 #include "version.h"
 #include "sacn.h"
 #include "radio.h"
@@ -67,6 +68,10 @@
 
 /* Max radio silence before a keepalive SYNC (nodes leave sync mode after 3 s) */
 #define SYNC_KEEPALIVE_NS 1000000000LL
+
+/* Frame period of animated overrides (identify blink, rainbow, chase); a
+ * burst longer than this simply lowers the frame rate */
+#define OVERRIDE_FRAME_NS 40000000LL
 
 #define now_ns gw_now_ns
 
@@ -237,6 +242,8 @@ static void apply_pending_config(gw_ctx_t *gw)
                 n->last_tx_ns = o->last_tx_ns;
                 if (same_mapping(o, n)) {
                     memcpy(n->rgb, o->rgb, sizeof(n->rgb));
+                    memcpy(n->sent_rgb, o->sent_rgb, sizeof(n->sent_rgb));
+                    n->overridden     = o->overridden;
                     n->initialized    = o->initialized;
                     n->dirty          = o->dirty;
                     n->dirty_since_ns = o->dirty_since_ns;
@@ -575,6 +582,15 @@ int main(int argc, char *argv[])
             }
             if (sync_count && last_sync_ns + SYNC_KEEPALIVE_NS < deadline)
                 deadline = last_sync_ns + SYNC_KEEPALIVE_NS;
+            if (override_update(&gw.ov, now)) {
+                if (override_animated(&gw.ov) && now + OVERRIDE_FRAME_NS < deadline)
+                    deadline = now + OVERRIDE_FRAME_NS;
+                /* expiry of a timed override */
+                if (gw.ov.identify_addr && gw.ov.identify_until_ns < deadline)
+                    deadline = gw.ov.identify_until_ns;
+                if (gw.ov.pattern && gw.ov.pattern_until_ns && gw.ov.pattern_until_ns < deadline)
+                    deadline = gw.ov.pattern_until_ns;
+            }
             if (deadline > now) {
                 struct timespec abs_ts = {
                     .tv_sec  = (time_t)(deadline / 1000000000LL),
@@ -619,9 +635,35 @@ int main(int argc, char *argv[])
         }
         gw.num_retired = 0;
 
+        int ov_on = override_update(&gw.ov, now);
+
         for (int i = 0; i < cfg->num_nodes; i++) {
             node_state_t *nd = &cfg->nodes[i];
             tx_since[tx_count] = 0;
+
+            /* Overrides: sent when their content changes, refreshed like
+             * DMX; the DMX buffer and flags are kept for later */
+            uint8_t orgb[NODE_CHANNELS];
+            if (ov_on && override_rgb(&gw.ov, nd, i, cfg->num_nodes, now, orgb)) {
+                if (!nd->overridden || memcmp(orgb, nd->sent_rgb, NODE_CHANNELS) != 0 ||
+                    now - nd->last_tx_ns >= refresh_ns) {
+                    node_build_packet_rgb(nd, orgb, &tx_queue[tx_count++]);
+                    nd->overridden = true;
+                    nd->last_tx_ns = now;
+                }
+                continue;
+            }
+            if (nd->overridden) {
+                /* Override over: back to the DMX state */
+                nd->overridden = false;
+                if (nd->initialized) {
+                    nd->dirty          = true;
+                    nd->dirty_since_ns = 0;   /* not a DMX change: no latency sample */
+                } else {
+                    nd->off_pending = true;
+                }
+            }
+
             if (nd->off_pending) {
                 node_build_off_packet(nd, &tx_queue[tx_count++]);
                 nd->off_pending = false;
