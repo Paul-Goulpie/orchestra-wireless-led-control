@@ -128,7 +128,10 @@ cd web && make deb ARCH=arm64
 sudo apt install ./build/arm64/orchgateway-web_<ver>_arm64.deb   # on the gateway
 ```
 
-Open `http://<gateway>/` and choose the password. See [web/README.md](web/README.md).
+Open `http://<gateway>.local/` (or its IP address) and choose the password.
+See [web/README.md](web/README.md) for all the screens.
+
+![Web interface — dashboard](docs/images/web/dashboard.png)
 
 ---
 

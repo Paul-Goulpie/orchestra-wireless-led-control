@@ -4,6 +4,20 @@ Web interface of the Orchestra wireless LED gateway: dashboard, configuration
 editor, logs. A Go server (single static binary, UI embedded) that talks to
 `orchgateway` over D-Bus and reads its logs from journald.
 
+![Dashboard](../docs/images/web/dashboard.png)
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Show control](../docs/images/web/show-control.png) **Show control** — a rainbow test pattern and an identify running; the banner on top of every page stops them. | ![Configuration](../docs/images/web/config.png) **Configuration** — form editor validated live by the gateway. |
+| ![History](../docs/images/web/history.png) **History** — every version the gateway ran, diffed against the active one. | ![Radio spectrum](../docs/images/web/scan.png) **Radio spectrum** — channel activity with the Wi-Fi channels drawn underneath. |
+| ![Logs](../docs/images/web/logs.png) **Logs** — live journal with level filters and search. | ![Show mode](../docs/images/web/show-mode.png) **Show mode** — locked: configuration read-only, blackout still available. |
+| ![Sign in](../docs/images/web/login.png) **Sign in** — the password is chosen at first start. | <img src="../docs/images/web/mobile.png" alt="Mobile" width="240"> **Mobile** — the same interface on a phone. |
+
+The screenshots come from the demo mode (simulated gateway and host); `make
+screenshots` regenerates them.
+
 ## Features
 
 - **Dashboard** — sACN universes and their sources (name, IP, frame rate),
@@ -82,6 +96,13 @@ animated nodes, editable configuration, logs):
 
 ```bash
 make && ./build/orchgateway-web -demo -listen 127.0.0.1:8090 -settings /tmp/orchweb.json
+```
+
+The documentation screenshots (`docs/images/web/`) are taken from the demo
+with headless Chrome (`google-chrome` and Node.js >= 20 needed):
+
+```bash
+make screenshots
 ```
 
 ## API
