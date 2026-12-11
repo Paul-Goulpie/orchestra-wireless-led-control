@@ -1,0 +1,43 @@
+[Unit]
+Description=Orchestra Wireless LED Gateway — web interface
+Documentation=file:/usr/share/doc/orchgateway-web/README.md
+After=network-online.target dbus.service orchgateway.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/orchgateway-web
+Restart=on-failure
+RestartSec=3s
+
+# Dedicated user, member of "orchgateway" (D-Bus control interface) and
+# "systemd-journal" (gateway logs); created by the package.
+User=orchgateway-web
+Group=orchgateway-web
+StateDirectory=orchgateway-web
+StateDirectoryMode=0750
+
+# Port 80 without root
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+# Never compete with the real-time gateway
+Nice=10
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=orchgateway-web
+
+[Install]
+WantedBy=multi-user.target
