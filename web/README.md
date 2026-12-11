@@ -99,7 +99,8 @@ make && ./build/orchgateway-web -demo -listen 127.0.0.1:8090 -settings /tmp/orch
 ```
 
 The documentation screenshots (`docs/images/web/`) are taken from the demo
-with headless Chrome (`google-chrome` and Node.js >= 20 needed):
+with headless Chrome (`google-chrome` and Node.js >= 20 needed; compressed
+with `pngquant` when installed):
 
 ```bash
 make screenshots

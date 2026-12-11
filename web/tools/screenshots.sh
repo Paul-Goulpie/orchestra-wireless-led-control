@@ -4,7 +4,7 @@
 # Runs the demo server (simulated gateway and host) on a temporary port with
 # a throwaway password, seeds the configuration history, then drives headless
 # Chrome over the DevTools protocol (tools/screenshots.mjs).
-# Needs: a built binary (make), google-chrome, node >= 20.
+# Needs: a built binary (make), google-chrome, node >= 20; pngquant optional.
 # Usage: tools/screenshots.sh [output-dir]   (default: ../docs/images/web)
 set -eu
 WEB=$(cd "$(dirname "$0")/.." && pwd)
@@ -39,5 +39,11 @@ done
 
 mkdir -p "$TMP/shots"
 node --experimental-websocket --no-warnings "$WEB/tools/screenshots.mjs" $URL "$TMP/pw" "$TMP/shots"
+# Lossy palette compression (~3x smaller, no visible change) when available
+if command -v pngquant >/dev/null; then
+    pngquant --force --skip-if-larger --strip --quality 80-95 --ext .png "$TMP/shots"/*.png || true
+else
+    echo "pngquant not found: screenshots left uncompressed" >&2
+fi
 cp "$TMP/shots"/*.png "$OUT/"
 echo "Screenshots written to $OUT"
