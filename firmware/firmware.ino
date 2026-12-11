@@ -28,7 +28,8 @@
 //  Identity
 // ============================================================
 #define APP_NAME    "Orchestra-Node"
-#define APP_VERSION "2.5.0"
+#define APP_VERSION "2.6.0"
+#define APP_VERSION_BYTE 0x26   // reported in uplink replies (major << 4 | minor)
 
 // ============================================================
 //  Pin assignments  (RF-Nano: CE=D10, CSN=D9, SPI=D11-13)
@@ -94,6 +95,30 @@ static_assert(sizeof(node_packet_v1) == RADIO_PAYLOAD_SIZE,
 
 #define SYNC_ADDR       0xFF
 static const uint8_t SYNC_MAGIC[4] = { 'S', 'Y', 'N', 'C' };
+// SYNC payload after the magic: poll request (gateway >= 1.9). The gateway
+// puts it in the last SYNC of a burst, then listens for the reply.
+#define SYNC_POLL_ADDR  4       // rgb[4]: address of the node asked to reply (0 = none)
+#define SYNC_POLL_TOKEN 5       // rgb[5]: request number, echoed in the reply
+
+// ============================================================
+//  Uplink reply  (node -> gateway, only when polled)
+// ============================================================
+static const uint64_t REPLY_ADDR = 0xE8E8F0F0D2LL;   // gateway listens here
+struct __attribute__((packed)) node_reply_v1 {
+    uint8_t  magic;       /* 'R' */
+    uint8_t  addr;        /* replying node */
+    uint8_t  token;       /* SYNC_POLL_TOKEN of the request */
+    uint8_t  fw;          /* APP_VERSION_BYTE */
+    uint16_t rx_frames;   /* frames accepted since boot (wrapping) */
+    uint16_t lost_frames; /* frames missed since boot, from frame_id gaps (wrapping) */
+    uint16_t react_us;    /* SYNC read -> reply loaded, for the latency budget */
+};
+#define REPLY_SIZE  sizeof(node_reply_v1)
+// Wait after reading the poll before transmitting, so that the gateway has
+// switched to receive mode (make REPLY_DELAY_US=...)
+#ifndef REPLY_DELAY_US
+#define REPLY_DELAY_US 300
+#endif
 
 // ============================================================
 //  Timing
@@ -163,9 +188,14 @@ struct RadioStats {
     uint32_t sync_rx;        // SYNC packets received
     uint32_t sync_fallback;  // pending frames shown without SYNC (timeout)
     uint32_t rx_fifo_full;   // RX FIFO found full (3 payloads): packets may have been dropped
+    uint32_t replies;        // uplink replies sent
 };
 
 static RadioStats stats;
+
+// Cumulative counters for the uplink (never reset by the statistics report)
+static uint16_t up_rx_frames   = 0;
+static uint16_t up_lost_frames = 0;
 
 void stats_reset() {
     memset(&stats, 0, sizeof(stats));
@@ -224,7 +254,8 @@ void stats_step() {
              Serial.println(stats_snap_sync ? F("  (sync mode)") : F("  (immediate)")); break;
     case 12: Serial.print(F("  sync_fallback  : ")); Serial.println(st.sync_fallback); break;
     case 13: Serial.print(F("  rx_fifo_full   : ")); Serial.println(st.rx_fifo_full); break;
-    case 14: Serial.println(F("============================")); break;
+    case 14: Serial.print(F("  replies        : ")); Serial.println(st.replies); break;
+    case 15: Serial.println(F("============================")); break;
     default: stats_line = STATS_IDLE; break;
     }
 }
@@ -282,6 +313,31 @@ void do_test_chase() {
 }
 
 // ============================================================
+//  Uplink reply
+// ============================================================
+void send_reply(uint8_t token, unsigned long t0) {
+    node_reply_v1 r;
+    r.magic       = 'R';
+    r.addr        = my_address;
+    r.token       = token;
+    r.fw          = APP_VERSION_BYTE;
+    r.rx_frames   = up_rx_frames;
+    r.lost_frames = up_lost_frames;
+
+    long wait = (long)REPLY_DELAY_US - (long)(micros() - t0);
+    if (wait > 0) delayMicroseconds((unsigned int)wait);
+    r.react_us = (uint16_t)(micros() - t0);
+
+    radio.stopListening();
+    radio.setPayloadSize(REPLY_SIZE);
+    radio.openWritingPipe(REPLY_ADDR);
+    radio.write(&r, REPLY_SIZE);              // no auto-ACK: returns once sent
+    radio.setPayloadSize(RADIO_PAYLOAD_SIZE);
+    radio.startListening();
+    stats.replies++;
+}
+
+// ============================================================
 //  Packet handler
 // ============================================================
 void handle_packet(const node_packet_v1 &pkt) {
@@ -293,10 +349,14 @@ void handle_packet(const node_packet_v1 &pkt) {
         stats.sync_rx++;
         sync_seen    = true;
         last_sync_ms = millis();
+        unsigned long t0 = micros();
         if (pending) {
             pending = false;
             leds_apply(pending_rgb);
         }
+        // Address 0 never transmits: it is the discreet way to disable a node
+        if (my_address != 0 && pkt.rgb[SYNC_POLL_ADDR] == my_address)
+            send_reply(pkt.rgb[SYNC_POLL_TOKEN], t0);
         return;
     }
 
@@ -320,12 +380,14 @@ void handle_packet(const node_packet_v1 &pkt) {
         // diff > 1 → missed frames
         if (diff > 1 && diff <= 64) {
             stats.frames_lost += (uint32_t)(diff - 1);
+            up_lost_frames    += (uint16_t)(diff - 1);
         }
     }
 
     first_frame   = false;
     last_frame_id = pkt.frame_id;
     stats.rx_accepted++;
+    up_rx_frames++;
     last_valid_rx = millis();
 
     if (sync_mode()) {
