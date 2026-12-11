@@ -1,0 +1,132 @@
+<script>
+  import { live } from '../lib/live.svelte.js';
+  import { duration, num, ago, channelMHz } from '../lib/format.js';
+  import Icon from '../lib/Icon.svelte';
+  import Sparkline from '../lib/Sparkline.svelte';
+  import NodeGrid from '../lib/NodeGrid.svelte';
+
+  let g = $derived(live.gateway);
+  let h = $derived(live.host);
+  let r = $derived(live.rates);
+  let activeUniverses = $derived(g ? g.universes.filter((u) => u.active).length : 0);
+  let litNodes = $derived(live.nodes.filter((n) => /[1-9a-f]/.test(n.rgb)).length);
+
+  function tempClass(t) {
+    if (t == null) return 'text-slate-400';
+    return t >= 75 ? 'text-rose-300' : t >= 65 ? 'text-amber-300' : 'text-emerald-300';
+  }
+</script>
+
+<div class="mb-6 flex flex-wrap items-end justify-between gap-3">
+  <div>
+    <h1 class="text-2xl font-semibold tracking-tight">Dashboard</h1>
+    <p class="mt-1 text-sm text-slate-400">
+      {#if g}{g.num_nodes} nodes · {g.universes.length} universes · up {duration(g.uptime_s)}{:else}Waiting for the gateway…{/if}
+    </p>
+  </div>
+  {#if g?.dry_run}<span class="chip bg-amber-400/15 text-amber-200">dry-run: radio disabled</span>{/if}
+</div>
+
+<!-- KPI tiles -->
+<div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+  <div class="card p-4">
+    <div class="card-title flex items-center gap-1.5"><Icon name="layers" class="size-3.5" />sACN input</div>
+    <div class="mt-2 text-2xl font-semibold tabular-nums">{num(r.sacn)}<span class="ml-1 text-sm font-normal text-slate-500">pkt/s</span></div>
+    <div class="mt-1 text-xs text-slate-400">{activeUniverses}/{g?.universes.length ?? 0} universes receiving</div>
+  </div>
+  <div class="card p-4">
+    <div class="card-title flex items-center gap-1.5"><Icon name="radio" class="size-3.5" />Radio</div>
+    <div class="mt-2 text-2xl font-semibold tabular-nums">{num(r.packets)}<span class="ml-1 text-sm font-normal text-slate-500">pkt/s</span></div>
+    <div class="mt-1 text-xs text-slate-400">
+      {num(r.busy, 0)} % airtime{#if r.failed} · <span class="text-rose-300">{r.failed} failed</span>{/if}
+    </div>
+  </div>
+  <div class="card p-4">
+    <div class="card-title flex items-center gap-1.5"><Icon name="zap" class="size-3.5" />Latency DMX → air</div>
+    <div class="mt-2 text-2xl font-semibold tabular-nums">{r.latencyMs != null ? num(r.latencyMs, 0) : '—'}<span class="ml-1 text-sm font-normal text-slate-500">ms</span></div>
+    <div class="mt-1 text-xs text-slate-400">burst {r.burstMs != null ? num(r.burstMs, 1) + ' ms' : '—'} · {num(r.bursts, 1)}/s</div>
+  </div>
+  <div class="card p-4">
+    <div class="card-title flex items-center gap-1.5"><Icon name="cpu" class="size-3.5" />Host</div>
+    <div class="mt-2 text-2xl font-semibold tabular-nums {tempClass(h?.temp_c)}">{h?.temp_c != null ? num(h.temp_c, 0) + ' °C' : '—'}</div>
+    <div class="mt-1 text-xs text-slate-400">load {h ? num(h.load1, 2) : '—'} · {h ? num(h.mem_avail_mb) : '—'} MB free</div>
+  </div>
+</div>
+
+<div class="mt-3 grid gap-3 xl:grid-cols-3">
+  <!-- Activity -->
+  <div class="card p-5 xl:col-span-2">
+    <div class="flex items-center justify-between">
+      <div class="card-title">Activity · last 2 minutes</div>
+      <div class="flex gap-3 text-[11px] text-slate-400">
+        <span class="flex items-center gap-1.5"><span class="h-0.5 w-3 rounded bg-violet-400"></span>radio airtime %</span>
+        <span class="flex items-center gap-1.5"><span class="h-0.5 w-3 rounded bg-cyan-400"></span>sACN pkt/s</span>
+      </div>
+    </div>
+    <div class="relative mt-4">
+      <Sparkline values={live.history.busy} max={100} color="#a78bfa" height={90} />
+      <div class="absolute inset-0"><Sparkline values={live.history.sacn} color="#22d3ee" height={90} /></div>
+    </div>
+  </div>
+
+  <!-- Radio -->
+  <div class="card p-5">
+    <div class="card-title">Radio link</div>
+    {#if g}
+      <dl class="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
+        <div><dt class="text-xs text-slate-500">Chip</dt><dd class="font-medium">{g.radio.chip}</dd></div>
+        <div><dt class="text-xs text-slate-500">Channel</dt><dd class="font-medium">{g.radio.channel} <span class="text-slate-500">· {channelMHz(g.radio.channel)} MHz</span></dd></div>
+        <div><dt class="text-xs text-slate-500">Data rate</dt><dd class="font-medium">{g.radio.data_rate}</dd></div>
+        <div><dt class="text-xs text-slate-500">PA level</dt><dd class="font-medium">{g.radio.pa_level}</dd></div>
+        <div><dt class="text-xs text-slate-500">Repeats / SYNC</dt><dd class="font-medium">{g.radio.repeat_count} / {g.radio.sync_count}</dd></div>
+        <div><dt class="text-xs text-slate-500">Packets sent</dt><dd class="font-medium tabular-nums">{num(g.counters.radio_tx)}</dd></div>
+      </dl>
+    {/if}
+  </div>
+</div>
+
+<!-- Universes -->
+<div class="card mt-3 p-5">
+  <div class="card-title">sACN universes</div>
+  <div class="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-4">
+    {#each g?.universes ?? [] as u (u.id)}
+      <div class="flex items-center gap-3 rounded-xl border border-white/[0.06] bg-ink-950/50 px-3.5 py-3">
+        <span class="size-2.5 shrink-0 rounded-full {u.active ? 'bg-emerald-400 dot-live' : u.packets ? 'bg-amber-400' : 'bg-slate-600'}"></span>
+        <div class="min-w-0 flex-1">
+          <div class="flex items-baseline justify-between gap-2">
+            <span class="truncate text-sm font-medium">{u.name || 'Universe ' + u.id}</span>
+            <span class="font-mono text-xs text-slate-500">#{u.id}</span>
+          </div>
+          <div class="truncate text-xs text-slate-400">
+            {#if u.active}{u.source} · {u.source_ip} · {num(live.universeFps[u.id] ?? 0, 0)} fps
+            {:else if u.packets}lost · last {ago(u.last_rx_ms_ago)}
+            {:else}no source yet{/if}
+          </div>
+        </div>
+        <span class="chip bg-white/[0.04] text-slate-400">{u.nodes} nodes</span>
+      </div>
+    {/each}
+  </div>
+</div>
+
+<!-- Nodes -->
+<div class="card mt-3 p-5">
+  <div class="mb-4 flex items-center justify-between">
+    <div class="card-title">Nodes · as sent</div>
+    <span class="text-xs text-slate-500">{litNodes}/{live.nodes.length} lit</span>
+  </div>
+  <NodeGrid nodes={live.nodes} />
+</div>
+
+<!-- Host -->
+{#if h}
+  <div class="card mt-3 p-5">
+    <div class="card-title">System</div>
+    <dl class="mt-3 grid grid-cols-2 gap-4 text-sm md:grid-cols-4">
+      <div><dt class="text-xs text-slate-500">Board</dt><dd class="font-medium">{h.model || '—'}</dd></div>
+      <div><dt class="text-xs text-slate-500">Hostname</dt><dd class="font-medium">{h.hostname}</dd></div>
+      <div><dt class="text-xs text-slate-500">System uptime</dt><dd class="font-medium">{duration(h.uptime_s)}</dd></div>
+      <div><dt class="text-xs text-slate-500">Network</dt><dd class="font-mono text-xs">{#each h.addresses ?? [] as a}<div>{a}</div>{/each}</dd></div>
+    </dl>
+  </div>
+{/if}
