@@ -43,7 +43,7 @@
   // changing channel means reflashing every node: keep the current one when
   // it is about as quiet as the best
   let keepCurrent = $derived(sweeps && current !== null && current <= ISM_MAX && best !== null &&
-                             busy(current) <= busy(best) + 4);
+                             Math.max(...pct.slice(Math.max(0, current - 2), current + 3)) < 5);
 
   async function run() {
     running = true; stop = false;
@@ -100,11 +100,11 @@
           <line x1={(current + 0.5) * BW} x2={(current + 0.5) * BW} y1="16" y2={H} stroke="#a78bfa" stroke-dasharray="3 3" />
           <text x={(current + 0.5) * BW} y={H + 30} text-anchor="middle" class="fill-violet-300 text-[9.5px]">current {current}</text>
         {/if}
-        {#if best !== null}
+        {#if best !== null && !keepCurrent}
           <line x1={(best + 0.5) * BW} x2={(best + 0.5) * BW} y1="16" y2={H} stroke="#34d399" stroke-dasharray="3 3" />
         {/if}
         {#each [0, 25, 50, 75, 100, 125] as t}
-          <text x={(t + 0.5) * BW} y={H + 14} text-anchor="middle" class="fill-slate-500 text-[9px]">{t}</text>
+          <text x={(t + 0.5) * BW} y={H + 14} text-anchor={t === 125 ? 'end' : 'middle'} class="fill-slate-500 text-[9px]">{t}</text>
         {/each}
       </svg>
     </div>
@@ -129,7 +129,7 @@
     {#if keepCurrent && !running}
       <div class="mt-4 flex flex-wrap items-center gap-3 rounded-xl bg-emerald-400/10 px-4 py-3 text-sm text-emerald-100">
         <Icon name="check" class="size-4" />
-        <span>The current channel <b>{current}</b> is clear ({pct[current].toFixed(1)} % busy): no need to change.</span>
+        <span>The current channel <b>{current}</b> is clear (under 5 % on channels {current - 2}–{current + 2}): no need to change.</span>
       </div>
     {:else if best !== null && !running}
       <div class="mt-4 flex flex-wrap items-center gap-3 rounded-xl bg-amber-400/10 px-4 py-3 text-sm text-amber-100">
