@@ -351,7 +351,13 @@ int radio_scan(uint32_t duration_ms, uint16_t *hits)
     if (!g_radio) return -1;
     memset(hits, 0, RADIO_CHANNELS * sizeof(hits[0]));
 
-    const uint8_t channel = g_radio->getChannel();
+    const uint8_t           channel = g_radio->getChannel();
+    const rf24_datarate_e   rate    = g_radio->getDataRate();
+
+    /* The RPD never fires at 250 kbps on the gateway modules (checked on
+     * the bench: 0 hits next to a busy Wi-Fi access point, ~20 % at 1 and
+     * 2 Mbps): scan at 1 Mbps */
+    g_radio->setDataRate(RF24_1MBPS);
     const int64_t end     = mono_us() + (int64_t)duration_ms * 1000;
     int           sweeps  = 0;
 
@@ -371,6 +377,7 @@ int radio_scan(uint32_t duration_ms, uint16_t *hits)
     }
 
     g_radio->flush_rx();
+    g_radio->setDataRate(rate);
     g_radio->setChannel(channel);
     g_radio->openWritingPipe(PIPE_ADDR);
     g_radio->stopListening();
