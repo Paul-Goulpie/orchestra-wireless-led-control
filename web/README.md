@@ -9,6 +9,10 @@ editor, logs. A Go server (single static binary, UI embedded) that talks to
 - **Dashboard** — sACN universes and their sources (name, IP, frame rate),
   radio activity (packets/s, airtime, burst time, DMX→air latency), live node
   colours as sent, host health (temperature, load, memory, addresses).
+- **Show control** — blackout, test patterns (colours, rainbow, chase, node
+  address in binary to check the jumpers) for a chosen duration; click a
+  node in the grid to make it blink (identify). A banner on every page shows
+  an active override with a button to stop it.
 - **Configuration** — form and JSON editors, validated live by the gateway;
   a summary of the changes before applying; node generator; import a file,
   export the active configuration, download the draft. Applying switches the
@@ -83,6 +87,9 @@ All endpoints are under `/api/` and need a session, except `session`,
 | `POST /api/config/apply` `{text}` | `{applied, messages}` |
 | `POST /api/config/reload` | re-read the configuration file |
 | `GET /api/config/export` | active configuration as a file |
+| `POST /api/identify` `{address, seconds}` | blink a node (0 s = stop) |
+| `POST /api/blackout` `{on}` | |
+| `POST /api/pattern` `{name, seconds}` | test pattern, `off` to stop |
 | `GET /api/logs?lines=N` | last journal entries |
 | `GET /api/logs/stream` | Server-Sent Events, `log` events |
 | `GET /api/live` | Server-Sent Events: `status` (1 Hz), `nodes` (4 Hz), `config` |

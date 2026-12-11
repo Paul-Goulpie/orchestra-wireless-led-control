@@ -4,6 +4,7 @@
   import { live, startLive, stopLive } from './lib/live.svelte.js';
   import Icon from './lib/Icon.svelte';
   import Toasts from './lib/Toasts.svelte';
+  import OverrideBanner from './lib/OverrideBanner.svelte';
   import Login from './pages/Login.svelte';
   import Dashboard from './pages/Dashboard.svelte';
   import Config from './pages/Config.svelte';
@@ -101,6 +102,7 @@
             </div>
           </div>
         {/if}
+        <OverrideBanner />
         <Page />
       </main>
     </div>

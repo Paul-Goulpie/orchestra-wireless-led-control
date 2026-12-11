@@ -37,5 +37,8 @@ export const api = {
   validate: (text) => request('POST', '/api/config/validate', { text }),
   apply: (text) => request('POST', '/api/config/apply', { text }),
   reload: () => request('POST', '/api/config/reload', {}),
+  identify: (address, seconds) => request('POST', '/api/identify', { address, seconds }),
+  blackout: (on) => request('POST', '/api/blackout', { on }),
+  pattern: (name, seconds) => request('POST', '/api/pattern', { name, seconds }),
   logs: (lines = 1000) => request('GET', `/api/logs?lines=${lines}`),
 };

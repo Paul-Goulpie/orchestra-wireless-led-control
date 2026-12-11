@@ -4,6 +4,11 @@
   import Icon from '../lib/Icon.svelte';
   import Sparkline from '../lib/Sparkline.svelte';
   import NodeGrid from '../lib/NodeGrid.svelte';
+  import { PATTERNS, setBlackout, setPattern, identify } from '../lib/overrides.js';
+
+  const DURATIONS = [{ s: 30, label: '30 s' }, { s: 120, label: '2 min' }, { s: 600, label: '10 min' }, { s: 0, label: 'Until stopped' }];
+  let duration_s = $state(120);
+  let ov = $derived(live.gateway?.override);
 
   let g = $derived(live.gateway);
   let h = $derived(live.host);
@@ -85,6 +90,43 @@
   </div>
 </div>
 
+<!-- Show control -->
+<div class="card mt-3 p-5">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="card-title flex items-center gap-1.5"><Icon name="sparkles" class="size-3.5" />Show control</div>
+    <span class="text-xs text-slate-500">Overrides suspend the DMX output; it comes back when they stop.</span>
+  </div>
+  <div class="mt-4 flex flex-wrap items-stretch gap-4">
+    <button onclick={() => setBlackout(!ov?.blackout)} disabled={!g}
+            class="flex min-w-40 flex-col items-start justify-center gap-1 rounded-2xl border px-5 py-3 text-left transition active:scale-[0.98]
+                   {ov?.blackout ? 'border-rose-400/60 bg-rose-500/25 text-rose-50 shadow-[0_0_30px_-8px_rgb(244_63_94/0.7)]'
+                                 : 'border-white/[0.08] bg-white/[0.03] text-slate-200 hover:bg-white/[0.07]'}">
+      <span class="flex items-center gap-2 text-base font-semibold"><Icon name="power" class="size-5" />Blackout</span>
+      <span class="text-xs opacity-70">{ov?.blackout ? 'ON — click to release' : 'all nodes off'}</span>
+    </button>
+
+    <div class="min-w-0 flex-1">
+      <div class="mb-2 flex flex-wrap items-center gap-2">
+        <span class="text-xs font-medium text-slate-400">Test pattern</span>
+        <div class="seg ml-auto">
+          {#each DURATIONS as d}<button class:on={duration_s === d.s} onclick={() => (duration_s = d.s)}>{d.label}</button>{/each}
+        </div>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        {#each PATTERNS as p (p.name)}
+          <button onclick={() => setPattern(p.name, duration_s)} disabled={!g}
+                  class="chip border py-1.5 transition {ov?.pattern === p.name ? 'border-violet-300/70 bg-violet-500/20 text-white' : 'border-white/[0.08] bg-white/[0.03] text-slate-300 hover:bg-white/[0.08]'}">
+            <span class="size-3 rounded-full ring-1 ring-white/20 {p.swatch}"></span>{p.label}
+          </button>
+        {/each}
+        {#if ov && ov.pattern !== 'off'}
+          <button class="chip border border-rose-400/30 bg-rose-500/15 py-1.5 text-rose-100" onclick={() => setPattern('off', 0)}><Icon name="stop" class="size-3" />Stop</button>
+        {/if}
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- Universes -->
 <div class="card mt-3 p-5">
   <div class="card-title">sACN universes</div>
@@ -113,9 +155,9 @@
 <div class="card mt-3 p-5">
   <div class="mb-4 flex items-center justify-between">
     <div class="card-title">Nodes · as sent</div>
-    <span class="text-xs text-slate-500">{litNodes}/{live.nodes.length} lit</span>
+    <span class="text-xs text-slate-500"><span class="hidden sm:inline">Click a node to make it blink (10 s) · </span>{litNodes}/{live.nodes.length} lit</span>
   </div>
-  <NodeGrid nodes={live.nodes} />
+  <NodeGrid nodes={live.nodes} identified={ov?.identify ?? 0} onSelect={(a) => identify(a, 10)} />
 </div>
 
 <!-- Host -->
