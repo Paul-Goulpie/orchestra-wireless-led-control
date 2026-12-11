@@ -11,6 +11,8 @@ import (
 	"math"
 	"sync"
 	"time"
+
+	"github.com/godbus/dbus/v5"
 )
 
 //go:embed demo_config.json
@@ -24,6 +26,71 @@ type Demo struct {
 	changes chan uint32
 	logCh   chan LogEntry
 	logs    []LogEntry
+
+	blackout      bool
+	pattern       string
+	patternUntil  time.Time // zero = until stopped
+	identify      int
+	identifyUntil time.Time
+}
+
+var demoPatterns = map[string]bool{"off": true, "": true, "white": true, "red": true, "green": true,
+	"blue": true, "rainbow": true, "chase": true, "address": true}
+
+func (d *Demo) overrides() (blackout bool, pattern string, pLeft interface{}, identify int, iLeft int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := time.Now()
+	if d.identify != 0 && now.After(d.identifyUntil) {
+		d.identify = 0
+	}
+	if d.pattern != "off" && !d.patternUntil.IsZero() && now.After(d.patternUntil) {
+		d.pattern = "off"
+	}
+	if d.pattern == "" {
+		d.pattern = "off"
+	}
+	if d.pattern != "off" && !d.patternUntil.IsZero() {
+		pLeft = int(time.Until(d.patternUntil).Seconds()) + 1
+	}
+	if d.identify != 0 {
+		iLeft = int(time.Until(d.identifyUntil).Seconds()) + 1
+	}
+	return d.blackout, d.pattern, pLeft, d.identify, iLeft
+}
+
+func (d *Demo) Identify(address uint8, seconds uint32) error {
+	d.mu.Lock()
+	d.identify, d.identifyUntil = int(address), time.Now().Add(time.Duration(seconds)*time.Second)
+	if seconds == 0 {
+		d.identify = 0
+	}
+	d.mu.Unlock()
+	d.log("INF", fmt.Sprintf("Identify node %d for %d s", address, seconds))
+	return nil
+}
+
+func (d *Demo) SetBlackout(on bool) error {
+	d.mu.Lock()
+	d.blackout = on
+	d.mu.Unlock()
+	d.log("WRN", fmt.Sprintf("Blackout %v", on))
+	return nil
+}
+
+func (d *Demo) SetTestPattern(name string, seconds uint32) error {
+	if !demoPatterns[name] {
+		return dbus.Error{Name: gwIface + ".Error.UnknownPattern",
+			Body: []interface{}{"unknown pattern '" + name + "'"}}
+	}
+	d.mu.Lock()
+	d.pattern, d.patternUntil = name, time.Time{}
+	if seconds > 0 {
+		d.patternUntil = time.Now().Add(time.Duration(seconds) * time.Second)
+	}
+	d.mu.Unlock()
+	d.log("WRN", "Test pattern '"+name+"'")
+	return nil
 }
 
 func NewDemo() *Demo {
@@ -102,6 +169,7 @@ func (d *Demo) Status() (json.RawMessage, error) {
 		"radio": map[string]interface{}{"chip": "nRF24L01+", "channel": c.Radio.Channel,
 			"data_rate": c.Radio.Rate, "pa_level": c.Radio.PA, "repeat_count": c.Radio.Repeat, "sync_count": c.Radio.Sync},
 		"num_nodes": len(c.Nodes), "sacn_timeout_ms": 2000,
+		"override": d.overrideStatus(),
 		"counters": map[string]interface{}{
 			"sacn_rx": int(up * 176), "sacn_skipped": 0, "sacn_timeouts": 0,
 			"radio_tx": int(up * 300), "radio_tx_failed": 0, "radio_refresh": int(up * 4),
@@ -139,23 +207,60 @@ func hsv(h float64) (int, int, int) {
 func (d *Demo) Nodes() (json.RawMessage, error) {
 	c := d.parsed()
 	t := time.Since(d.start).Seconds()
+	blackout, pattern, _, identify, _ := d.overrides()
 	out := []map[string]interface{}{}
 	for i, n := range c.Nodes {
 		rgb := ""
 		lit := math.Sin(t*1.5-float64(i)*0.35) > -0.2
+		over := true
 		for l := 0; l < n.NumLeds; l++ {
 			r, g, b := 0, 0, 0
-			if lit {
-				r, g, b = hsv(t/8 + float64(i)/60 + float64(l)/40)
+			switch {
+			case identify == n.Address:
+				if int(t*4)%2 == 0 {
+					r, g, b = 255, 255, 255
+				}
+			case blackout:
+			case pattern == "white":
+				r, g, b = 255, 255, 255
+			case pattern == "red":
+				r = 255
+			case pattern == "green":
+				g = 255
+			case pattern == "blue":
+				b = 255
+			case pattern == "rainbow":
+				r, g, b = hsv(t/8 + float64(i)/float64(len(c.Nodes)))
+			case pattern == "chase":
+				if int(t*5)%len(c.Nodes) == i {
+					r, g, b = 255, 255, 255
+				}
+			case pattern == "address":
+				if l < 6 && (n.Address>>l)&1 == 1 {
+					g = 255
+				} else if l < 6 {
+					r = 40
+				}
+			default:
+				over = false
+				if lit {
+					r, g, b = hsv(t/8 + float64(i)/60 + float64(l)/40)
+				}
 			}
 			rgb += fmt.Sprintf("%02x%02x%02x", r, g, b)
 		}
 		out = append(out, map[string]interface{}{
 			"address": n.Address, "name": n.Name, "universe_id": n.Universe, "dmx_start": n.DmxStart,
-			"num_leds": n.NumLeds, "active": true, "rgb": rgb, "last_tx_ms_ago": 40,
+			"num_leds": n.NumLeds, "active": true, "rgb": rgb, "last_tx_ms_ago": 40, "overridden": over,
 		})
 	}
 	return json.Marshal(out)
+}
+
+func (d *Demo) overrideStatus() map[string]interface{} {
+	blackout, pattern, pLeft, identify, iLeft := d.overrides()
+	return map[string]interface{}{"blackout": blackout, "pattern": pattern, "pattern_remaining_s": pLeft,
+		"identify": identify, "identify_remaining_s": iLeft}
 }
 
 func (d *Demo) Config() (string, error) {

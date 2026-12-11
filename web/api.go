@@ -4,6 +4,8 @@ package main
 
 import (
 	"encoding/json"
+
+	"github.com/godbus/dbus/v5"
 	"fmt"
 	"io"
 	"io/fs"
@@ -46,6 +48,9 @@ func NewServer(gw GatewayClient, logs LogSource, auth *Auth, hub *Hub, set *Sett
 	s.mux.HandleFunc("/api/config/apply", s.authed(s.post(s.handleApply)))
 	s.mux.HandleFunc("/api/config/reload", s.authed(s.post(s.handleReload)))
 	s.mux.HandleFunc("/api/config/export", s.authed(s.handleExport))
+	s.mux.HandleFunc("/api/identify", s.authed(s.post(s.handleIdentify)))
+	s.mux.HandleFunc("/api/blackout", s.authed(s.post(s.handleBlackout)))
+	s.mux.HandleFunc("/api/pattern", s.authed(s.post(s.handlePattern)))
 	s.mux.HandleFunc("/api/logs", s.authed(s.handleLogs))
 	s.mux.HandleFunc("/api/logs/stream", s.authed(s.handleLogStream))
 	s.mux.HandleFunc("/api/live", s.authed(s.handleLive))
@@ -308,6 +313,69 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	w.Header().Set("Cache-Control", "no-store")
 	io.WriteString(w, cfg)
+}
+
+// ---- overrides --------------------------------------------------------------
+
+// overrideError: a D-Bus error from the gateway (unknown node or pattern) is
+// the caller's mistake; anything else means the gateway is unreachable
+func overrideError(w http.ResponseWriter, err error) {
+	if de, ok := err.(dbus.Error); ok && strings.HasPrefix(de.Name, gwIface+".Error.") {
+		writeError(w, http.StatusBadRequest, de.Error())
+		return
+	}
+	if de, ok := err.(*dbus.Error); ok && strings.HasPrefix(de.Name, gwIface+".Error.") {
+		writeError(w, http.StatusBadRequest, de.Error())
+		return
+	}
+	gatewayError(w, err)
+}
+
+func (s *Server) handleIdentify(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Address int `json:"address"`
+		Seconds int `json:"seconds"`
+	}
+	if decode(r, &req) != nil || req.Address < 0 || req.Address > 255 || req.Seconds < 0 {
+		writeError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	if err := s.gw.Identify(uint8(req.Address), uint32(req.Seconds)); err != nil {
+		overrideError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleBlackout(w http.ResponseWriter, r *http.Request) {
+	var req struct{ On bool `json:"on"` }
+	if decode(r, &req) != nil {
+		writeError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	if err := s.gw.SetBlackout(req.On); err != nil {
+		overrideError(w, err)
+		return
+	}
+	log.Printf("blackout %v from %s", req.On, clientIP(r))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handlePattern(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name    string `json:"name"`
+		Seconds int    `json:"seconds"`
+	}
+	if decode(r, &req) != nil || req.Seconds < 0 {
+		writeError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	if err := s.gw.SetTestPattern(req.Name, uint32(req.Seconds)); err != nil {
+		overrideError(w, err)
+		return
+	}
+	log.Printf("test pattern %q from %s", req.Name, clientIP(r))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // ---- logs -------------------------------------------------------------------

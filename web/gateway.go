@@ -27,6 +27,9 @@ type GatewayClient interface {
 	Validate(cfg string) ([]string, error)
 	Apply(cfg string) (bool, []string, error)
 	Reload() (bool, []string, error)
+	Identify(address uint8, seconds uint32) error
+	SetBlackout(on bool) error
+	SetTestPattern(name string, seconds uint32) error
 	ConfigChanges() <-chan uint32
 }
 
@@ -130,6 +133,18 @@ func (g *Gateway) Apply(cfg string) (bool, []string, error) {
 	var msgs []string
 	err := g.call(15*time.Second, "ApplyConfig", []interface{}{cfg}, &ok, &msgs)
 	return ok, msgs, err
+}
+
+func (g *Gateway) Identify(address uint8, seconds uint32) error {
+	return g.call(3*time.Second, "Identify", []interface{}{address, seconds})
+}
+
+func (g *Gateway) SetBlackout(on bool) error {
+	return g.call(3*time.Second, "SetBlackout", []interface{}{on})
+}
+
+func (g *Gateway) SetTestPattern(name string, seconds uint32) error {
+	return g.call(3*time.Second, "SetTestPattern", []interface{}{name, seconds})
 }
 
 func (g *Gateway) Reload() (bool, []string, error) {

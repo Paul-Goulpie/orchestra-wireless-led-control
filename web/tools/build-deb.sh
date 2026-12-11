@@ -44,7 +44,7 @@ Version: $VERSION
 Architecture: $ARCH
 Maintainer: $DEB_MAINTAINER
 Installed-Size: $INSTALLED_SIZE
-Depends: orchgateway (>= 1.6.0), adduser
+Depends: orchgateway (>= 1.7.0), adduser
 Section: misc
 Priority: optional
 Description: web interface of the Orchestra wireless LED gateway
