@@ -43,7 +43,9 @@ QLC+ (DMX / sACN — E1.31 unicast or multicast)
 - 2 s RX timeout → LEDs off on signal loss
 - Live gateway reconfiguration (D-Bus, `systemctl reload`), no restart
 - Web interface: dashboard with live node colours, configuration editor,
-  import/export, live logs, password protected
+  history and import/export, live logs, blackout / test patterns / identify,
+  radio spectrum scan, show lock mode, mDNS (`http://<host>.local/`),
+  password protected
 
 ------------------------------------------------------------------------
 

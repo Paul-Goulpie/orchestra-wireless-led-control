@@ -1,0 +1,14 @@
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<!-- Announces the web interface on the local network (mDNS / DNS-SD):
+     reachable as http://<hostname>.local/ and listed by service browsers.
+     Change the port if "listen" is changed in the web settings. -->
+<service-group>
+  <name replace-wildcards="yes">Orchestra LED gateway on %h</name>
+  <service>
+    <type>_http._tcp</type>
+    <port>80</port>
+    <txt-record>path=/</txt-record>
+    <txt-record>product=orchgateway-web</txt-record>
+  </service>
+</service-group>

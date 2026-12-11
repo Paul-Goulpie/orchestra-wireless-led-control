@@ -18,6 +18,16 @@ editor, logs. A Go server (single static binary, UI embedded) that talks to
   export the active configuration, download the draft. Applying switches the
   gateway live (no restart) and saves `/etc/orchgateway.json` (previous
   version kept as `.bak`).
+- **History** — every configuration the gateway ran (last 50, whatever
+  applied it: web, D-Bus, reload), with its source, a diff against the active
+  one, download, and "load into the editor" to apply it again.
+- **Radio spectrum** — scan of the 126 channels (from the dashboard or the
+  radio section of the configuration), Wi-Fi channels drawn underneath,
+  quietest channel suggested within the 2.4 GHz ISM band (0–83).
+- **Show mode** — one click locks the interface for the show: configuration
+  changes, test patterns, identify and scans are refused (HTTP 423); the
+  blackout stays available. Unlocking asks for the password. Saved in the
+  settings, so it survives a restart.
 - **Logs** — `orchgateway.service` journal, live, with level filters,
   search, pause and download.
 - **Password** — chosen by the first visitor after installation, changed in
@@ -29,13 +39,17 @@ editor, logs. A Go server (single static binary, UI embedded) that talks to
 sudo apt install ./orchgateway_<ver>_arm64.deb ./orchgateway-web_<ver>_arm64.deb
 ```
 
-Then open `http://<gateway-address>/` and choose the password. The service
+Then open `http://<hostname>.local/` (announced over mDNS by Avahi,
+recommended package) or `http://<gateway-address>/` and choose the
+password. If `listen` is changed, update the port in
+`/etc/avahi/services/orchgateway-web.service`. The service
 runs as the `orchgateway-web` user (groups `orchgateway`, `systemd-journal`),
 listens on port 80 and stores its settings in
-`/var/lib/orchgateway-web/settings.json`:
+`/var/lib/orchgateway-web/settings.json` (configuration history in
+`/var/lib/orchgateway-web/history/`):
 
 ```json
-{ "listen": ":80", "password_hash": "...", "session_hours": 12 }
+{ "listen": ":80", "password_hash": "...", "session_hours": 12, "show_lock": false }
 ```
 
 Forgotten password:
@@ -90,6 +104,12 @@ All endpoints are under `/api/` and need a session, except `session`,
 | `POST /api/identify` `{address, seconds}` | blink a node (0 s = stop) |
 | `POST /api/blackout` `{on}` | |
 | `POST /api/pattern` `{name, seconds}` | test pattern, `off` to stop |
+| `POST /api/radio/scan` `{duration_ms}` | spectrum scan → `{sweeps, hits[126]}` |
+| `GET /api/history` | configuration versions, newest first |
+| `GET /api/history/{id}` | one version, with its configuration |
+| `GET /api/history/{id}/download` | as a file |
+| `POST /api/history/{id}/restore` | apply it again |
+| `POST /api/lock` `{on, password}` | show mode (password needed to unlock) |
 | `GET /api/logs?lines=N` | last journal entries |
 | `GET /api/logs/stream` | Server-Sent Events, `log` events |
 | `GET /api/live` | Server-Sent Events: `status` (1 Hz), `nodes` (4 Hz), `config` |
