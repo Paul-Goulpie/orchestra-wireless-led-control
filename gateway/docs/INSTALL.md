@@ -214,6 +214,7 @@ The gateway serves `org.orchestra.Gateway1` on the system bus (object
 | `Identify(y address, u seconds)` | | blink a node white at 2 Hz, even during a blackout (0 s = stop) |
 | `SetBlackout(b on)` | | every node off; DMX keeps being received and comes back on release |
 | `SetTestPattern(s name, u seconds)` | | `white`, `red`, `green`, `blue`, `rainbow`, `chase`, `address` (node address in binary on the LEDs), `off`; 0 s = until stopped |
+| `ScanChannels(u duration_ms)` | → `u aq` | spectrum scan: number of sweeps, and per channel (126) the sweeps that saw a carrier above −64 dBm. 100–1500 ms (below the nodes' 2 s timeout); transmission pauses meanwhile, the LEDs keep their colour |
 | `Version` | property `s` | |
 | `ConfigGeneration` | property `u` | incremented at each applied configuration |
 | `ConfigChanged(u)` | signal | emitted after each applied configuration |
