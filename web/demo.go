@@ -1,0 +1,211 @@
+package main
+
+// Simulated gateway for UI development and demonstrations (-demo): counters
+// that move, animated node colours, an editable configuration and logs.
+
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"math"
+	"sync"
+	"time"
+)
+
+//go:embed demo_config.json
+var demoConfig string
+
+type Demo struct {
+	mu      sync.Mutex
+	cfg     string
+	gen     uint32
+	start   time.Time
+	changes chan uint32
+	logCh   chan LogEntry
+	logs    []LogEntry
+}
+
+func NewDemo() *Demo {
+	d := &Demo{cfg: demoConfig, start: time.Now(), changes: make(chan uint32, 8), logCh: make(chan LogEntry, 64)}
+	d.log("INF", "orchgateway v1.6.0 starting (demo)")
+	d.log("INF", "Radio OK — chip=nRF24L01+ channel=76 rate=250kbps pa=low")
+	d.log("INF", "Gateway running — 60 node(s), 4 universe(s).")
+	go func() {
+		for range time.Tick(7 * time.Second) {
+			d.log("INF", fmt.Sprintf("TX bursts : %d (avg 123.0 pkt, avg 175.3 ms)", 40+time.Now().Second()%20))
+		}
+	}()
+	return d
+}
+
+func (d *Demo) log(level, msg string) {
+	e := LogEntry{Time: time.Now().UnixMilli(), Level: level, Msg: msg}
+	d.mu.Lock()
+	d.logs = append(d.logs, e)
+	d.mu.Unlock()
+	select {
+	case d.logCh <- e:
+	default:
+	}
+}
+
+type demoCfg struct {
+	Radio struct {
+		Channel  int    `json:"channel"`
+		Rate     string `json:"data_rate"`
+		PA       string `json:"pa_level"`
+		Repeat   int    `json:"repeat_count"`
+		Sync     int    `json:"sync_count"`
+	} `json:"radio"`
+	Universes []struct {
+		ID   int    `json:"id"`
+		Name string `json:"name"`
+	} `json:"universes"`
+	Nodes []struct {
+		Name     string `json:"name"`
+		Address  int    `json:"address"`
+		NumLeds  int    `json:"num_leds"`
+		Universe int    `json:"universe_id"`
+		DmxStart int    `json:"dmx_start"`
+	} `json:"nodes"`
+}
+
+func (d *Demo) parsed() demoCfg {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var c demoCfg
+	json.Unmarshal([]byte(d.cfg), &c)
+	return c
+}
+
+func (d *Demo) Status() (json.RawMessage, error) {
+	c := d.parsed()
+	up := time.Since(d.start).Seconds()
+	univs := []map[string]interface{}{}
+	for i, u := range c.Universes {
+		n := 0
+		for _, nd := range c.Nodes {
+			if nd.Universe == u.ID {
+				n++
+			}
+		}
+		univs = append(univs, map[string]interface{}{
+			"id": u.ID, "name": u.Name, "nodes": n, "receiver": true, "active": i < 4,
+			"source": "QLC+", "source_ip": "192.168.40.51", "packets": int(up * 44), "last_rx_ms_ago": 12,
+		})
+	}
+	wave := 0.5 + 0.5*math.Sin(up/6)
+	st := map[string]interface{}{
+		"version": "1.6.0 (demo)", "uptime_s": int(up), "dry_run": false,
+		"config_path": "/etc/orchgateway.json", "config_generation": d.gen,
+		"radio": map[string]interface{}{"chip": "nRF24L01+", "channel": c.Radio.Channel,
+			"data_rate": c.Radio.Rate, "pa_level": c.Radio.PA, "repeat_count": c.Radio.Repeat, "sync_count": c.Radio.Sync},
+		"num_nodes": len(c.Nodes), "sacn_timeout_ms": 2000,
+		"counters": map[string]interface{}{
+			"sacn_rx": int(up * 176), "sacn_skipped": 0, "sacn_timeouts": 0,
+			"radio_tx": int(up * 300), "radio_tx_failed": 0, "radio_refresh": int(up * 4),
+			"radio_sync": int(up * 5), "bursts": int(up * 5),
+			"burst_packets": int(up * (400 + 200*wave)), "burst_time_us": int(up * (500000 + 250000*wave)),
+			"latency_samples": int(up * 300), "latency_total_us": int(up * 300 * (60000 + 30000*wave)),
+		},
+		"universes": univs,
+	}
+	b, err := json.Marshal(st)
+	return b, err
+}
+
+func hsv(h float64) (int, int, int) {
+	h = math.Mod(h, 1) * 6
+	x := 1 - math.Abs(math.Mod(h, 2)-1)
+	var r, g, b float64
+	switch int(h) {
+	case 0:
+		r, g = 1, x
+	case 1:
+		r, g = x, 1
+	case 2:
+		g, b = 1, x
+	case 3:
+		g, b = x, 1
+	case 4:
+		r, b = x, 1
+	default:
+		r, b = 1, x
+	}
+	return int(r * 255), int(g * 255), int(b * 255)
+}
+
+func (d *Demo) Nodes() (json.RawMessage, error) {
+	c := d.parsed()
+	t := time.Since(d.start).Seconds()
+	out := []map[string]interface{}{}
+	for i, n := range c.Nodes {
+		rgb := ""
+		lit := math.Sin(t*1.5-float64(i)*0.35) > -0.2
+		for l := 0; l < n.NumLeds; l++ {
+			r, g, b := 0, 0, 0
+			if lit {
+				r, g, b = hsv(t/8 + float64(i)/60 + float64(l)/40)
+			}
+			rgb += fmt.Sprintf("%02x%02x%02x", r, g, b)
+		}
+		out = append(out, map[string]interface{}{
+			"address": n.Address, "name": n.Name, "universe_id": n.Universe, "dmx_start": n.DmxStart,
+			"num_leds": n.NumLeds, "active": true, "rgb": rgb, "last_tx_ms_ago": 40,
+		})
+	}
+	return json.Marshal(out)
+}
+
+func (d *Demo) Config() (string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.cfg, nil
+}
+
+func (d *Demo) Validate(cfg string) ([]string, error) {
+	var v map[string]interface{}
+	if err := json.Unmarshal([]byte(cfg), &v); err != nil {
+		return []string{"JSON syntax error: " + err.Error()}, nil
+	}
+	return []string{}, nil
+}
+
+func (d *Demo) Apply(cfg string) (bool, []string, error) {
+	if p, _ := d.Validate(cfg); len(p) > 0 {
+		return false, p, nil
+	}
+	d.mu.Lock()
+	d.cfg = cfg
+	d.gen++
+	gen := d.gen
+	d.mu.Unlock()
+	d.log("INF", "Configuration applied and saved (demo)")
+	select {
+	case d.changes <- gen:
+	default:
+	}
+	return true, []string{"applied (demo)"}, nil
+}
+
+func (d *Demo) Reload() (bool, []string, error) { return true, []string{"reloaded (demo)"}, nil }
+
+func (d *Demo) ConfigChanges() <-chan uint32 { return d.changes }
+
+func (d *Demo) Recent(ctx context.Context, lines int) ([]LogEntry, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]LogEntry{}, d.logs...), nil
+}
+
+func (d *Demo) Follow(ctx context.Context, fn func(LogEntry)) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case e := <-d.logCh:
+			fn(e)
+		}
+	}
+}
