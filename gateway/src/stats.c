@@ -26,6 +26,9 @@ void stats_init(void)
 
 void stats_burst(uint64_t pkts, int64_t dur_ns)
 {
+    g_stats.bursts_total++;
+    g_stats.burst_pkts_total += pkts;
+    g_stats.burst_ns_total   += dur_ns;
     g_stats.burst_count++;
     g_stats.burst_pkts   += pkts;
     g_stats.burst_ns_sum += dur_ns;
@@ -34,6 +37,8 @@ void stats_burst(uint64_t pkts, int64_t dur_ns)
 
 void stats_latency(int64_t lat_ns)
 {
+    g_stats.lat_count_total++;
+    g_stats.lat_ns_total += lat_ns;
     g_stats.lat_count++;
     g_stats.lat_ns_sum += lat_ns;
     if (lat_ns < g_stats.lat_ns_min) g_stats.lat_ns_min = lat_ns;

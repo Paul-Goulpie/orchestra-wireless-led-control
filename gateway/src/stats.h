@@ -29,6 +29,14 @@ typedef struct {
     int64_t  lat_ns_min;
     int64_t  lat_ns_max;
 
+    /* Cumulative timing totals, never reset (main thread writes; readers
+     * such as the D-Bus status compute rates from deltas) */
+    uint64_t bursts_total;
+    uint64_t burst_pkts_total;
+    int64_t  burst_ns_total;
+    uint64_t lat_count_total;
+    int64_t  lat_ns_total;
+
     time_t start_time;
 } stats_t;
 
