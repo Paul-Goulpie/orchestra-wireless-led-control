@@ -43,12 +43,36 @@ int  sacn_recv_init(uint32_t source_timeout_ms);
 /*
  * Create a receiver for `universe_id`.
  * Callbacks are called from the library's internal thread.
+ * Receivers may be added and removed at any time, but not from a callback,
+ * and not while holding a lock that a callback takes.
  * Returns 0 on success, -1 on failure.
  */
 int  sacn_recv_add_universe(uint16_t       universe_id,
                             sacn_data_cb_t data_cb,
                             sacn_lost_cb_t lost_cb,
                             void          *ctx);
+
+/* Destroy the receiver of `universe_id`. Returns 0, or -1 if absent. */
+int  sacn_recv_remove_universe(uint16_t universe_id);
+
+/* Return 1 if a receiver exists for `universe_id`. */
+int  sacn_recv_has_universe(uint16_t universe_id);
+
+/* Change the source-loss timeout of every receiver. */
+void sacn_recv_set_timeout(uint32_t source_timeout_ms);
+
+/* Reception state of one universe (see sacn_recv_get_info) */
+typedef struct {
+    uint16_t universe_id;
+    int      active;          /* a source is currently sending */
+    char     source_name[64]; /* last source seen ("" if none yet) */
+    char     source_ip[48];
+    uint64_t packets;         /* DMX packets received */
+    int64_t  last_rx_ns;      /* CLOCK_MONOTONIC time of the last packet, 0 = never */
+} sacn_universe_info_t;
+
+/* Copy the state of up to `max` receivers into `out`; returns the count. */
+int  sacn_recv_get_info(sacn_universe_info_t *out, int max);
 
 /* Destroy all receivers and deinitialize the sACN library. */
 void sacn_recv_deinit(void);
