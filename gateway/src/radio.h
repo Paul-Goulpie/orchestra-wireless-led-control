@@ -52,6 +52,14 @@ int radio_send_burst(const void *pkts, int count, uint8_t len,
 /* Transmit a single packet (see radio_send_burst). */
 int radio_send(const void *data, uint8_t len);
 
+/*
+ * Apply a new radio configuration between bursts. RF settings (channel,
+ * data rate, PA, repeats) are rewritten in place; a change of SPI device,
+ * SPI speed, CE or IRQ line re-initializes the radio.
+ * Returns 0 on success, -1 on failure (radio unusable: re-apply old_cfg).
+ */
+int radio_reconfigure(const radio_config_t *old_cfg, const radio_config_t *cfg);
+
 /* Release radio resources. */
 void radio_close(void);
 

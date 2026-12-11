@@ -152,32 +152,12 @@ static bool wait_tx_fifo(bool until_empty)
 }
 
 /* -----------------------------------------------------------------------
- * Public C interface
+ * RF settings (channel, data rate, PA, repeats), shared by init/reconfigure
  * --------------------------------------------------------------------- */
 
-extern "C" {
-
-int radio_init(const radio_config_t *cfg)
+static void apply_rf(const radio_config_t *cfg)
 {
-    if (!cfg) return -1;
-
     g_repeats = (cfg->repeat_count >= 0) ? cfg->repeat_count : 0;
-
-    /* Derive SPI CSN index from device path: "/dev/spidev0.0" → 0 */
-    uint8_t csn = 0;
-    const char *dot = strrchr(cfg->spi_device, '.');
-    if (dot && *(dot + 1) != '\0')
-        csn = (uint8_t)(*(dot + 1) - '0');
-
-    g_radio = new RF24(cfg->ce_pin, csn, cfg->spi_speed_hz);
-
-    if (!g_radio->begin()) {
-        LOG_ERROR("RF24::begin() failed — check wiring, SPI device %s, CE=%u",
-                  cfg->spi_device, cfg->ce_pin);
-        delete g_radio;
-        g_radio = nullptr;
-        return -1;
-    }
 
     g_radio->setChannel(cfg->channel);
 
@@ -197,6 +177,51 @@ int radio_init(const radio_config_t *cfg)
                    (cfg->data_rate == RADIO_RATE_2MBPS)   ? 24 : 12;
 
     g_radio->setPALevel(pa_map[cfg->pa_level <= RADIO_PA_MAX ? cfg->pa_level : RADIO_PA_MAX]);
+}
+
+static void log_radio(const char *what, const radio_config_t *cfg)
+{
+    const char *rate_str = (cfg->data_rate == RADIO_RATE_250KBPS) ? "250kbps" :
+                           (cfg->data_rate == RADIO_RATE_2MBPS)   ? "2mbps"   : "1mbps";
+
+    static const char *pa_str[] = { "min", "low", "high", "max" };
+
+    LOG_INFO("%s — chip=%s channel=%u rate=%s pa=%s CE=%u IRQ=%s SPI=%s repeat=%d sync=%d stretch=%d",
+             what, g_radio->isPVariant() ? "nRF24L01+" : "nRF24L01",
+             cfg->channel, rate_str,
+             pa_str[cfg->pa_level <= RADIO_PA_MAX ? cfg->pa_level : RADIO_PA_MAX],
+             cfg->ce_pin,
+             g_irq_fd >= 0 ? "enabled" : "disabled (blocking)",
+             cfg->spi_device, g_repeats, cfg->sync_count, g_stream_max);
+}
+
+/* -----------------------------------------------------------------------
+ * Public C interface
+ * --------------------------------------------------------------------- */
+
+extern "C" {
+
+int radio_init(const radio_config_t *cfg)
+{
+    if (!cfg) return -1;
+
+    /* Derive SPI CSN index from device path: "/dev/spidev0.0" → 0 */
+    uint8_t csn = 0;
+    const char *dot = strrchr(cfg->spi_device, '.');
+    if (dot && *(dot + 1) != '\0')
+        csn = (uint8_t)(*(dot + 1) - '0');
+
+    g_radio = new RF24(cfg->ce_pin, csn, cfg->spi_speed_hz);
+
+    if (!g_radio->begin()) {
+        LOG_ERROR("RF24::begin() failed — check wiring, SPI device %s, CE=%u",
+                  cfg->spi_device, cfg->ce_pin);
+        delete g_radio;
+        g_radio = nullptr;
+        return -1;
+    }
+
+    apply_rf(cfg);
     g_radio->setAutoAck(false);
     g_radio->setPayloadSize(NODE_PACKET_SIZE);
     g_radio->openWritingPipe(PIPE_ADDR);
@@ -223,19 +248,26 @@ int radio_init(const radio_config_t *cfg)
         }
     }
 
-    const char *rate_str = (cfg->data_rate == RADIO_RATE_250KBPS) ? "250kbps" :
-                           (cfg->data_rate == RADIO_RATE_2MBPS)   ? "2mbps"   : "1mbps";
+    log_radio("Radio OK", cfg);
+    return 0;
+}
 
-    static const char *pa_str[] = { "min", "low", "high", "max" };
-
-    LOG_INFO("Radio OK — chip=%s channel=%u rate=%s pa=%s CE=%u IRQ=%s SPI=%s repeat=%d sync=%d stretch=%d",
-             g_radio->isPVariant() ? "nRF24L01+" : "nRF24L01",
-             cfg->channel, rate_str,
-             pa_str[cfg->pa_level <= RADIO_PA_MAX ? cfg->pa_level : RADIO_PA_MAX],
-             cfg->ce_pin,
-             g_irq_fd >= 0 ? "enabled" : "disabled (blocking)",
-             cfg->spi_device, g_repeats, cfg->sync_count, g_stream_max);
-
+int radio_reconfigure(const radio_config_t *old_cfg, const radio_config_t *cfg)
+{
+    if (!cfg) return -1;
+    bool hw_change = !g_radio || !old_cfg ||
+                     strcmp(old_cfg->spi_device, cfg->spi_device) != 0 ||
+                     old_cfg->spi_speed_hz != cfg->spi_speed_hz ||
+                     old_cfg->ce_pin       != cfg->ce_pin ||
+                     old_cfg->irq_pin      != cfg->irq_pin;
+    if (hw_change) {
+        LOG_INFO("Radio: SPI/GPIO settings changed — re-initializing");
+        radio_close();
+        return radio_init(cfg);
+    }
+    /* RF registers can be rewritten between bursts (radio in standby) */
+    apply_rf(cfg);
+    log_radio("Radio reconfigured", cfg);
     return 0;
 }
 
