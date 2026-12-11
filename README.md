@@ -41,6 +41,9 @@ QLC+ (DMX / sACN — E1.31 unicast or multicast)
 - Jumper-activated test mode (color-cycling LED chase)
 - Radio statistics printed every 10 s over UART
 - 2 s RX timeout → LEDs off on signal loss
+- Live gateway reconfiguration (D-Bus, `systemctl reload`), no restart
+- Web interface: dashboard with live node colours, configuration editor,
+  import/export, live logs, password protected
 
 ------------------------------------------------------------------------
 
@@ -116,6 +119,15 @@ sudo systemctl enable --now orchgateway # run as systemd service
 
 See [gateway/docs/spi-wiring.md](gateway/docs/spi-wiring.md).
 
+### 5. Web interface (optional)
+
+```bash
+cd web && make deb ARCH=arm64
+sudo apt install ./build/arm64/orchgateway-web_<ver>_arm64.deb   # on the gateway
+```
+
+Open `http://<gateway>/` and choose the password. See [web/README.md](web/README.md).
+
 ---
 
 ## Quick Start — Node firmware
@@ -152,6 +164,8 @@ make monitor PORT=/dev/ttyUSB0   # view UART logs at 115200 baud
   /resources    → default_config.json (embedded in binary)
   /docs         → spi-wiring.md, INSTALL.md
   /systemd      → orchgateway.service
+  /dbus         → D-Bus policy of the control interface
+/web            → orchgateway-web — web interface (Go server + Svelte UI)
 /docs           → Protocol specification, architecture, node wiring
 ```
 
