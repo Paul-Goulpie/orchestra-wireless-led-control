@@ -40,5 +40,9 @@ export const api = {
   identify: (address, seconds) => request('POST', '/api/identify', { address, seconds }),
   blackout: (on) => request('POST', '/api/blackout', { on }),
   pattern: (name, seconds) => request('POST', '/api/pattern', { name, seconds }),
+  lock: (on, password = '') => request('POST', '/api/lock', { on, password }),
+  scan: (duration_ms) => request('POST', '/api/radio/scan', { duration_ms }),
+  history: () => request('GET', '/api/history'),
+  historyEntry: (id) => request('GET', `/api/history/${id}`),
   logs: (lines = 1000) => request('GET', `/api/logs?lines=${lines}`),
 };

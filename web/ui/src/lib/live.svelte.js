@@ -16,6 +16,7 @@ export const live = $state({
   history: { busy: [], sacn: [], latency: [] },
   configGeneration: null,
   configEvents: 0,       // incremented on each ConfigChanged
+  locked: false,         // show mode (web server setting)
 });
 
 let source = null;
@@ -31,6 +32,7 @@ function onStatus(st) {
   live.online = st.online;
   live.error = st.error || '';
   live.host = st.host;
+  live.locked = !!st.locked;
   if (!st.online) return;
   const g = st.gateway;
   live.gateway = g;

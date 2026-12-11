@@ -5,6 +5,7 @@
   import Icon from './lib/Icon.svelte';
   import Toasts from './lib/Toasts.svelte';
   import OverrideBanner from './lib/OverrideBanner.svelte';
+  import LockControl from './lib/LockControl.svelte';
   import Login from './pages/Login.svelte';
   import Dashboard from './pages/Dashboard.svelte';
   import Config from './pages/Config.svelte';
@@ -28,6 +29,7 @@
 
   async function refreshSession() {
     session = await api.session();
+    live.locked = !!session.locked;
     if (session.authenticated) startLive(authLost);
     else stopLive();
   }
@@ -74,7 +76,8 @@
             </a>
           {/each}
         </nav>
-        <div class="mt-auto rounded-xl border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
+        <div class="mt-auto mb-3"><LockControl /></div>
+        <div class="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
           <div class="flex items-center gap-2 text-slate-300">
             <span class="size-2 rounded-full {statusClass}"></span>{statusLabel}
           </div>
@@ -91,7 +94,10 @@
             <img src="/favicon.svg" alt="" class="size-8" />
             <span class="font-semibold">Orchestra</span>
           </div>
-          <span class="chip bg-white/[0.05] text-slate-300"><span class="size-2 rounded-full {statusClass}"></span>{statusLabel}</span>
+          <div class="flex items-center gap-2">
+            <LockControl compact />
+            <span class="chip bg-white/[0.05] text-slate-300"><span class="size-2 rounded-full {statusClass}"></span><span class="hidden min-[400px]:inline">{statusLabel}</span></span>
+          </div>
         </header>
         {#if live.connected && !live.online}
           <div class="card mb-6 flex items-start gap-3 border-rose-400/30 px-4 py-3 text-sm text-rose-100">

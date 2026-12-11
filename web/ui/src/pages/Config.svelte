@@ -5,6 +5,16 @@
   import { toast } from '../lib/toast.svelte.js';
   import { channelMHz } from '../lib/format.js';
   import Icon from '../lib/Icon.svelte';
+  import ScanModal from '../lib/ScanModal.svelte';
+  import HistoryModal from '../lib/HistoryModal.svelte';
+
+  let scanOpen = $state(false);
+  let historyOpen = $state(false);
+
+  function loadVersion(t) {
+    setDraft(t);
+    toast('Version loaded into the editor: review it, then Apply.', 'ok');
+  }
 
   const RATES = ['250kbps', '1mbps', '2mbps'];
   const PAS = ['min', 'low', 'high', 'max'];
@@ -235,11 +245,18 @@
   </div>
   <div class="flex flex-wrap gap-2">
     <input type="file" accept=".json,application/json" class="hidden" bind:this={fileInput} onchange={importFile} />
+    <button class="btn-ghost" onclick={() => (historyOpen = true)}><Icon name="history" />History</button>
     <button class="btn-ghost" onclick={() => fileInput.click()}><Icon name="upload" />Import</button>
     <a class="btn-ghost" href="/api/config/export"><Icon name="download" />Export active</a>
     <button class="btn-ghost" onclick={downloadDraft} disabled={!dirty}><Icon name="download" />Download draft</button>
   </div>
 </div>
+
+{#if live.locked}
+  <div class="card mb-4 flex items-center gap-2 border-rose-400/30 px-4 py-3 text-sm text-rose-100">
+    <Icon name="lock" class="size-4" />Show mode: the configuration is read-only. Unlock it from the sidebar to apply changes.
+  </div>
+{/if}
 
 {#if remoteChanged}
   <div class="card mb-4 flex flex-wrap items-center justify-between gap-3 border-amber-400/30 px-4 py-3 text-sm">
@@ -269,9 +286,9 @@
   </div>
 
   <div class="ml-auto flex gap-2">
-    <button class="btn-ghost" onclick={reloadFile} title="Re-read /etc/orchgateway.json"><Icon name="refresh" /><span class="hidden sm:inline">Re-read file</span></button>
+    <button class="btn-ghost" onclick={reloadFile} disabled={live.locked} title="Re-read /etc/orchgateway.json"><Icon name="refresh" /><span class="hidden sm:inline">Re-read file</span></button>
     <button class="btn-ghost" onclick={() => setDraft(original)} disabled={!dirty}><Icon name="undo" />Discard</button>
-    <button class="btn-primary" onclick={() => (confirmOpen = true)} disabled={!dirty || !!parseError || problems.length > 0 || validating}>
+    <button class="btn-primary" onclick={() => (confirmOpen = true)} disabled={live.locked || !dirty || !!parseError || problems.length > 0 || validating}>
       <Icon name="zap" />Apply
     </button>
   </div>
@@ -302,13 +319,14 @@
         <div>
           <div class="flex items-baseline justify-between">
             <label class="label" for="ch">RF channel</label>
-            <span class="text-xs text-slate-400">{channelMHz(model.radio.channel ?? 76)} MHz</span>
+            <span class="flex items-center gap-3 text-xs text-slate-400">{channelMHz(model.radio.channel ?? 76)} MHz
+              <button class="btn-ghost !px-2 !py-0.5 text-[11px]" onclick={() => (scanOpen = true)} disabled={live.locked}><Icon name="radio" class="size-3" />Scan</button></span>
           </div>
           <div class="flex items-center gap-3">
             <input id="ch" type="range" min="0" max="125" class="w-full accent-violet-400" bind:value={model.radio.channel} />
             <input type="number" min="0" max="125" class="input w-20" bind:value={model.radio.channel} />
           </div>
-          <p class="mt-1 text-[11px] text-slate-500">Must match the nodes. Above 100 (2.5 GHz) stays clear of Wi-Fi.</p>
+          <p class="mt-1 text-[11px] text-slate-500">Must match the nodes (set when they are flashed). Keep it within 0–83: above is outside the 2.4 GHz ISM band.</p>
         </div>
         <div class="flex flex-wrap gap-6">
           <div>
@@ -469,4 +487,12 @@
       </div>
     </div>
   </div>
+{/if}
+
+{#if scanOpen}
+  <ScanModal onClose={() => (scanOpen = false)} selected={model?.radio?.channel}
+             onPick={model ? (ch) => { model.radio.channel = ch; toast(`Channel ${ch} set in the draft — the nodes must be reflashed for it.`); } : null} />
+{/if}
+{#if historyOpen}
+  <HistoryModal active={original} onClose={() => (historyOpen = false)} onLoad={loadVersion} />
 {/if}
