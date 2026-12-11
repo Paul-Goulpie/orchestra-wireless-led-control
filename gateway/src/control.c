@@ -327,6 +327,7 @@ char *gw_status_json(gw_ctx_t *gw)
     cJSON_AddStringToObject(radio, "pa_level", PA[c->radio.pa_level & 3]);
     cJSON_AddNumberToObject(radio, "repeat_count", c->radio.repeat_count);
     cJSON_AddNumberToObject(radio, "sync_count", c->radio.sync_count);
+    cJSON_AddNumberToObject(radio, "poll_interval_ms", c->radio.poll_interval_ms);
     cJSON_AddNumberToObject(root, "num_nodes", c->num_nodes);
     {
         override_t ov = gw->ov;
@@ -368,6 +369,10 @@ char *gw_status_json(gw_ctx_t *gw)
     cJSON_AddNumberToObject(cnt, "burst_time_us",    (double)(g_stats.burst_ns_total / 1000));
     cJSON_AddNumberToObject(cnt, "latency_samples",  (double)g_stats.lat_count_total);
     cJSON_AddNumberToObject(cnt, "latency_total_us", (double)(g_stats.lat_ns_total / 1000));
+    cJSON_AddNumberToObject(cnt, "poll_sent", (double)g_stats.poll_sent);
+    cJSON_AddNumberToObject(cnt, "poll_ok", (double)g_stats.poll_ok);
+    cJSON_AddNumberToObject(cnt, "poll_rtt_us_total", (double)g_stats.poll_rtt_us_total);
+    cJSON_AddNumberToObject(cnt, "poll_cost_us_total", (double)(g_stats.poll_cost_ns_total / 1000));
 
     /* Universes and their sources */
     sacn_universe_info_t info[CONFIG_MAX_UNIVERSES];
@@ -426,6 +431,32 @@ char *gw_nodes_json(gw_ctx_t *gw)
             cJSON_AddNumberToObject(o, "last_tx_ms_ago", (double)((now - n->last_tx_ns) / 1000000LL));
         else
             cJSON_AddNullToObject(o, "last_tx_ms_ago");
+
+        /* Uplink (null until the node was polled at least once) */
+        const node_uplink_t *u = &n->uplink;
+        if (u->polls) {
+            cJSON *up = cJSON_AddObjectToObject(o, "uplink");
+            cJSON_AddNumberToObject(up, "polls", u->polls);
+            cJSON_AddNumberToObject(up, "replies", u->replies);
+            if (u->replies) {
+                char fw[8];
+                snprintf(fw, sizeof(fw), "%u.%u", u->fw >> 4, u->fw & 15);
+                cJSON_AddStringToObject(up, "firmware", fw);
+                cJSON_AddNumberToObject(up, "seen_ms_ago", (double)((now - u->last_reply_ns) / 1000000LL));
+                if (u->loss_pct >= 0)
+                    cJSON_AddNumberToObject(up, "loss_pct", (double)((int)(u->loss_pct * 10.0f)) / 10.0);
+                else
+                    cJSON_AddNullToObject(up, "loss_pct");
+                cJSON_AddNumberToObject(up, "rx_frames", u->rx_frames);
+                cJSON_AddNumberToObject(up, "lost_frames", u->lost_frames);
+                cJSON_AddNumberToObject(up, "rtt_us", u->rtt_us);
+                cJSON_AddNumberToObject(up, "react_us", u->react_us);
+            } else {
+                cJSON_AddNullToObject(up, "seen_ms_ago");
+            }
+        } else {
+            cJSON_AddNullToObject(o, "uplink");
+        }
         cJSON_AddItemToArray(arr, o);
     }
     pthread_mutex_unlock(&gw->mutex);

@@ -64,10 +64,37 @@ void node_build_off_packet(node_state_t *node, node_packet_v1_t *pkt)
     memset(node->sent_rgb, 0, NODE_CHANNELS);
 }
 
-void node_build_sync_packet(uint8_t seq, node_packet_v1_t *pkt)
+void node_build_sync_packet(uint8_t seq, node_packet_v1_t *pkt,
+                            uint8_t poll_addr, uint8_t token)
 {
     memset(pkt, 0, sizeof(*pkt));
     pkt->dst_addr = NODE_SYNC_ADDR;
     pkt->frame_id = seq;
     memcpy(pkt->rgb, NODE_SYNC_MAGIC, 4);
+    pkt->rgb[NODE_SYNC_POLL_ADDR]  = poll_addr;
+    pkt->rgb[NODE_SYNC_POLL_TOKEN] = token;
+}
+
+void node_uplink_reply(node_state_t *node, const node_reply_v1_t *r,
+                       uint32_t rtt_us, int64_t now_ns)
+{
+    node_uplink_t *u = &node->uplink;
+    if (u->replies) {
+        uint16_t rx   = (uint16_t)(r->rx_frames - u->rx_frames);
+        uint16_t lost = (uint16_t)(r->lost_frames - u->lost_frames);
+        /* a node reboot resets its counters: the deltas are then garbage */
+        if (rx + lost > 0 && rx < 30000 && lost < 30000)
+            u->loss_pct = 100.0f * (float)lost / (float)(rx + lost);
+    } else {
+        u->loss_pct = -1.0f;
+    }
+    u->prev_rx       = u->rx_frames;
+    u->prev_lost     = u->lost_frames;
+    u->rx_frames     = r->rx_frames;
+    u->lost_frames   = r->lost_frames;
+    u->fw            = r->fw;
+    u->react_us      = r->react_us;
+    u->rtt_us        = rtt_us;
+    u->last_reply_ns = now_ns;
+    u->replies++;
 }

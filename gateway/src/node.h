@@ -32,7 +32,36 @@ _Static_assert(sizeof(node_packet_v1_t) == NODE_PACKET_SIZE,
  */
 #define NODE_SYNC_ADDR   0xFF
 #define NODE_SYNC_MAGIC  "SYNC"
+/* Poll request in a SYNC (firmware >= 2.6): rgb[4] = address of the node
+ * that must reply (0 = none), rgb[5] = token echoed in the reply */
+#define NODE_SYNC_POLL_ADDR  4
+#define NODE_SYNC_POLL_TOKEN 5
 
+/* Uplink reply (node -> gateway), must match firmware struct node_reply_v1 */
+typedef struct __attribute__((packed)) {
+    uint8_t  magic;       /* 'R' */
+    uint8_t  addr;
+    uint8_t  token;
+    uint8_t  fw;          /* firmware version, major << 4 | minor */
+    uint16_t rx_frames;   /* frames accepted since boot (wrapping) */
+    uint16_t lost_frames; /* frames missed since boot (wrapping) */
+    uint16_t react_us;    /* node: poll read -> reply loaded */
+} node_reply_v1_t;
+#define NODE_REPLY_SIZE  10
+#define NODE_REPLY_MAGIC 'R'
+
+/* Uplink state of a node, from its replies */
+typedef struct {
+    uint32_t polls;          /* requests sent */
+    uint32_t replies;        /* valid replies */
+    int64_t  last_reply_ns;  /* 0 = never */
+    uint8_t  fw;
+    uint16_t rx_frames, lost_frames;   /* last reported counters */
+    uint16_t prev_rx, prev_lost;       /* counters at the previous reply */
+    float    loss_pct;       /* frame loss between the last two replies, -1 = unknown */
+    uint16_t react_us;
+    uint32_t rtt_us;         /* end of poll TX -> reply received */
+} node_uplink_t;
 typedef struct {
     char     name[64];
     uint8_t  address;        /* 1-63 */
@@ -50,6 +79,7 @@ typedef struct {
 
     uint8_t  sent_rgb[NODE_CHANNELS]; /* content of the last transmitted packet */
     bool     overridden;          /* last packet came from an override (override.h) */
+    node_uplink_t uplink;         /* poll replies (firmware >= 2.6) */
 } node_state_t;
 
 /*
@@ -77,7 +107,13 @@ void node_build_packet_rgb(node_state_t *node, const uint8_t *rgb,
 /* Build an all-off (blackout) radio packet. */
 void node_build_off_packet(node_state_t *node, node_packet_v1_t *pkt);
 
-/* Build a display sync packet with sequence number `seq`. */
-void node_build_sync_packet(uint8_t seq, node_packet_v1_t *pkt);
+/* Build a display sync packet with sequence number `seq`; `poll_addr`
+ * (0 = none) is asked to reply with `token`. */
+void node_build_sync_packet(uint8_t seq, node_packet_v1_t *pkt,
+                            uint8_t poll_addr, uint8_t token);
+
+/* Record a reply for the node (loss rate from the counter deltas). */
+void node_uplink_reply(node_state_t *node, const node_reply_v1_t *r,
+                       uint32_t rtt_us, int64_t now_ns);
 
 #endif /* NODE_H */

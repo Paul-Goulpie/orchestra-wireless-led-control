@@ -29,6 +29,9 @@ typedef struct {
     radio_pa_t   pa_level;
     int          repeat_count;   /* extra TX repetitions (0 = send once total) */
     int          sync_count;     /* SYNC copies after each burst (0 = no display sync) */
+    uint32_t     poll_interval_ms; /* uplink: one node polled at most this often (0 = off) */
+    uint32_t     poll_window_us;   /* uplink: how long to listen for the reply */
+    uint8_t      poll_only;        /* uplink: poll only this address (0 = every node; bench tests) */
 } radio_config_t;
 
 #ifdef __cplusplus
@@ -72,6 +75,16 @@ int radio_reconfigure(const radio_config_t *old_cfg, const radio_config_t *cfg);
  * Returns the number of sweeps, or -1 if the radio is not initialized.
  */
 int radio_scan(uint32_t duration_ms, uint16_t *hits /* RADIO_CHANNELS */);
+
+/*
+ * Uplink poll: transmit `poll_pkt` (a SYNC carrying a poll request), then
+ * listen on the reply address for up to `window_us` for a `reply_len`-byte
+ * reply. Returns 1 with the reply and its round trip (end of the poll TX
+ * -> reply read, microseconds), 0 on timeout, -1 on radio error. The radio
+ * is back in TX mode afterwards.
+ */
+int radio_poll(const void *poll_pkt, uint8_t len, uint32_t window_us,
+               void *reply, uint8_t reply_len, uint32_t *rtt_us);
 
 /* Release radio resources. */
 void radio_close(void);

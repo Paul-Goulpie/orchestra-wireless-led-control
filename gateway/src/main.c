@@ -240,6 +240,7 @@ static void apply_pending_config(gw_ctx_t *gw)
                 if (o->address != n->address) continue;
                 n->frame_id   = o->frame_id;   /* keeps the node's frame filter in step */
                 n->last_tx_ns = o->last_tx_ns;
+                n->uplink     = o->uplink;     /* same physical node */
                 if (same_mapping(o, n)) {
                     memcpy(n->rgb, o->rgb, sizeof(n->rgb));
                     memcpy(n->sent_rgb, o->sent_rgb, sizeof(n->sent_rgb));
@@ -553,6 +554,10 @@ int main(int argc, char *argv[])
     node_packet_v1_t sync_pkt;
     uint8_t          sync_seq     = 0;
     int64_t          last_sync_ns = 0;   /* 0: send a keepalive right away */
+    node_packet_v1_t poll_pkt;
+    int64_t          last_poll_ns = 0;
+    int              poll_idx     = 0;   /* round robin over the nodes */
+    uint8_t          poll_token   = 0;
 
     while (g_running) {
 
@@ -595,6 +600,9 @@ int main(int argc, char *argv[])
             }
             if (sync_count && last_sync_ns + SYNC_KEEPALIVE_NS < deadline)
                 deadline = last_sync_ns + SYNC_KEEPALIVE_NS;
+            if (sync_count && cfg->radio.poll_interval_ms && cfg->num_nodes &&
+                last_poll_ns + (int64_t)cfg->radio.poll_interval_ms * 1000000LL < deadline)
+                deadline = last_poll_ns + (int64_t)cfg->radio.poll_interval_ms * 1000000LL;
             if (override_update(&gw.ov, now)) {
                 if (override_animated(&gw.ov) && now + OVERRIDE_FRAME_NS < deadline)
                     deadline = now + OVERRIDE_FRAME_NS;
@@ -698,15 +706,45 @@ int main(int argc, char *argv[])
 
         /* --- Transmit (outside lock — radio TX can take several ms) --- */
         /* Every burst ends with SYNC; an idle radio gets a keepalive SYNC */
+        /* Uplink: the last SYNC of the burst asks one node to reply (a
+         * SYNC-only burst when nothing else is due) */
+        int want_poll = sync_count && !dry_run && cfg->radio.poll_interval_ms &&
+                        cfg->num_nodes > 0 &&
+                        now - last_poll_ns >= (int64_t)cfg->radio.poll_interval_ms * 1000000LL;
         int with_sync = sync_count &&
-                        (tx_count > 0 || now - last_sync_ns >= SYNC_KEEPALIVE_NS);
+                        (tx_count > 0 || want_poll || now - last_sync_ns >= SYNC_KEEPALIVE_NS);
         if (with_sync)
-            node_build_sync_packet(++sync_seq, &sync_pkt);
+            node_build_sync_packet(++sync_seq, &sync_pkt, 0, 0);
 
         int64_t burst_start = now_ns();
         if (tx_count > 0 || with_sync) {
             send_burst(tx_queue, tx_count, with_sync ? &sync_pkt : NULL,
-                       sync_count, dry_run);
+                       want_poll ? sync_count - 1 : sync_count, dry_run);
+            if (want_poll) {
+                poll_idx %= cfg->num_nodes;
+                node_state_t *pn = &cfg->nodes[poll_idx++];
+                if (cfg->radio.poll_only)
+                    for (int k = 0; k < cfg->num_nodes; k++)
+                        if (cfg->nodes[k].address == cfg->radio.poll_only) pn = &cfg->nodes[k];
+                node_build_sync_packet(sync_seq, &poll_pkt, pn->address, ++poll_token);
+                node_reply_v1_t reply;
+                uint32_t rtt = 0;
+                int64_t  p0  = now_ns();
+                int r = radio_poll(&poll_pkt, sizeof(poll_pkt), cfg->radio.poll_window_us,
+                                   &reply, NODE_REPLY_SIZE, &rtt);
+                int64_t  p1  = now_ns();
+                int ok = r == 1 && reply.magic == NODE_REPLY_MAGIC &&
+                         reply.addr == pn->address && reply.token == poll_token;
+                stats_poll(p1 - p0, ok, ok ? rtt : 0);
+                pthread_mutex_lock(&gw.mutex);
+                pn->uplink.polls++;
+                if (ok) node_uplink_reply(pn, &reply, rtt, p1);
+                pthread_mutex_unlock(&gw.mutex);
+                if (r == 1 && !ok)
+                    LOG_DEBUG("Uplink: unexpected reply (magic %02x addr %u token %u)",
+                              reply.magic, reply.addr, reply.token);
+                last_poll_ns = p1;
+            }
             if (with_sync)
                 last_sync_ns = now_ns();
         }
@@ -752,7 +790,7 @@ int main(int argc, char *argv[])
         for (int i = 0; i < cfg->num_nodes; i++)
             node_build_off_packet(&cfg->nodes[i], &off[i]);
         node_packet_v1_t sync;
-        node_build_sync_packet(++sync_seq, &sync);
+        node_build_sync_packet(++sync_seq, &sync, 0, 0);
         radio_send_burst(off, cfg->num_nodes, sizeof(off[0]), &sync,
                          cfg->radio.sync_count > 0 ? cfg->radio.sync_count : 0);
     }

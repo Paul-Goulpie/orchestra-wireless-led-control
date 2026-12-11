@@ -47,6 +47,8 @@
 /* Broadcast pipe address — must match firmware (pipe address 0xE8E8F0F0E1,
  * stored LSByte-first as required by the library). */
 static const uint8_t PIPE_ADDR[5] = { 0xE1, 0xF0, 0xF0, 0xE8, 0xE8 };
+/* Uplink replies (firmware REPLY_ADDR 0xE8E8F0F0D2, LSB first) */
+static const uint8_t REPLY_ADDR[5] = { 0xD2, 0xF0, 0xF0, 0xE8, 0xE8 };
 
 /* IRQ TX timeout: at 1 Mbps a 32-byte packet takes ~350 µs.
  * 5 ms is very conservative but keeps us responsive. */
@@ -385,6 +387,46 @@ int radio_scan(uint32_t duration_ms, uint16_t *hits)
     g_radio->whatHappened(tx_ok, tx_fail, rx_ready);   /* clear status flags */
     irq_drain_events();
     return sweeps;
+}
+
+int radio_poll(const void *poll_pkt, uint8_t len, uint32_t window_us,
+               void *reply, uint8_t reply_len, uint32_t *rtt_us)
+{
+    if (!g_radio) return -1;
+
+    /* Send the poll alone: it must be the last packet before listening */
+    g_stream_n = 0;
+    if (!load_packet(poll_pkt, len)) return -1;
+    if (g_irq_fd >= 0) {
+        if (!wait_tx_fifo(true)) return -1;
+    } else if (!g_radio->txStandBy()) {
+        return -1;
+    }
+    const int64_t t0 = mono_us();
+
+    g_radio->ce(LOW);
+    g_radio->setPayloadSize(reply_len);
+    g_radio->openReadingPipe(1, REPLY_ADDR);
+    g_radio->startListening();
+
+    int got = 0;
+    while (mono_us() - t0 < (int64_t)window_us) {
+        if (g_radio->available()) {
+            g_radio->read(reply, reply_len);
+            if (rtt_us) *rtt_us = (uint32_t)(mono_us() - t0);
+            got = 1;
+            break;
+        }
+    }
+
+    g_radio->stopListening();             /* CE LOW, back to TX, pipe 0 restored */
+    g_radio->closeReadingPipe(1);
+    g_radio->flush_rx();
+    g_radio->setPayloadSize(NODE_PACKET_SIZE);
+    bool tx_ok, tx_fail, rx_ready;
+    g_radio->whatHappened(tx_ok, tx_fail, rx_ready);
+    if (g_irq_fd >= 0) irq_drain_events();
+    return got;
 }
 
 void radio_close(void)

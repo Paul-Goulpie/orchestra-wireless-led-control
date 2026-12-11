@@ -122,6 +122,8 @@ static void set_defaults(app_config_t *cfg)
     cfg->radio.repeat_count     = 1;
     cfg->radio.irq_pin          = -1;
     cfg->radio.sync_count       = 3;
+    cfg->radio.poll_interval_ms = 0;
+    cfg->radio.poll_window_us   = 3000;
     cfg->sacn_timeout_ms        = 2000;
     cfg->refresh_interval_ms    = 1000;
     cfg->coalesce_ms            = 2;
@@ -147,6 +149,9 @@ static void parse_radio(const cJSON *radio, radio_config_t *r, config_issues_t *
     if (get_num(radio, "channel",      0, 125,  &v, w, iss)) r->channel      = (uint8_t)v;
     if (get_num(radio, "repeat_count", 0, 5,    &v, w, iss)) r->repeat_count = (int)v;
     if (get_num(radio, "sync_count",   0, 10,   &v, w, iss)) r->sync_count   = (int)v;
+    if (get_num(radio, "poll_interval_ms", 0, 60000, &v, w, iss)) r->poll_interval_ms = (uint32_t)v;
+    if (get_num(radio, "poll_window_us", 300, 20000, &v, w, iss)) r->poll_window_us   = (uint32_t)v;
+    if (get_num(radio, "poll_only", 0, NODE_MAX_ADDR, &v, w, iss)) r->poll_only       = (uint8_t)v;
     if ((e = get_enum(radio, "data_rate", RATE_NAMES, w, iss)) >= 0)
         r->data_rate = (radio_rate_t)e;   /* RATE_NAMES follows radio_rate_t */
     if ((e = get_enum(radio, "pa_level", PA_NAMES, w, iss)) >= 0)
@@ -433,11 +438,11 @@ void config_print(const app_config_t *cfg)
 
     LOG_INFO("--- Configuration ---");
     static const char *const pa_str[] = { "min", "low", "high", "max" };
-    LOG_INFO("  Radio: spi=%s speed=%u ce=%u irq=%d ch=%u rate=%s pa=%s repeat=%d sync=%d",
+    LOG_INFO("  Radio: spi=%s speed=%u ce=%u irq=%d ch=%u rate=%s pa=%s repeat=%d sync=%d poll=%ums",
              cfg->radio.spi_device, cfg->radio.spi_speed_hz,
              cfg->radio.ce_pin, cfg->radio.irq_pin, cfg->radio.channel,
              rate_str, pa_str[cfg->radio.pa_level & 3],
-             cfg->radio.repeat_count, cfg->radio.sync_count);
+             cfg->radio.repeat_count, cfg->radio.sync_count, cfg->radio.poll_interval_ms);
     LOG_INFO("  Network: sacn_timeout=%ums refresh=%ums coalesce=%ums",
              cfg->sacn_timeout_ms, cfg->refresh_interval_ms, cfg->coalesce_ms);
     LOG_INFO("  Universes (%d):", cfg->num_universes);

@@ -45,6 +45,17 @@ void stats_latency(int64_t lat_ns)
     if (lat_ns > g_stats.lat_ns_max) g_stats.lat_ns_max = lat_ns;
 }
 
+void stats_poll(int64_t cost_ns, int ok, uint32_t rtt_us)
+{
+    g_stats.poll_sent++;
+    g_stats.poll_cost_ns_total += (uint64_t)cost_ns;
+    if (ok) {
+        g_stats.poll_ok++;
+        g_stats.poll_rtt_us_total += rtt_us;
+        if (rtt_us > g_stats.poll_rtt_us_max) g_stats.poll_rtt_us_max = rtt_us;
+    }
+}
+
 void stats_print(void)
 {
     time_t uptime = time(NULL) - g_stats.start_time;
@@ -77,6 +88,15 @@ void stats_print(void)
                  (double)g_stats.lat_ns_sum / (double)g_stats.lat_count / 1e6,
                  (double)g_stats.lat_ns_max / 1e6,
                  g_stats.lat_count);
+    }
+    if (g_stats.poll_sent) {
+        LOG_INFO("  Uplink polls       : %" PRIu64 " sent, %" PRIu64 " replies (%.1f %%), "
+                 "rtt avg %.0f / max %u us, cost avg %.0f us",
+                 g_stats.poll_sent, g_stats.poll_ok,
+                 100.0 * (double)g_stats.poll_ok / (double)g_stats.poll_sent,
+                 g_stats.poll_ok ? (double)g_stats.poll_rtt_us_total / (double)g_stats.poll_ok : 0.0,
+                 g_stats.poll_rtt_us_max,
+                 (double)g_stats.poll_cost_ns_total / (double)g_stats.poll_sent / 1e3);
     }
     LOG_INFO("=========================================");
     stats_reset_timing();

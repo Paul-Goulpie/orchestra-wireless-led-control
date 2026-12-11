@@ -124,6 +124,47 @@ Compatibility: firmware < 2.2.0 ignores SYNC (`0xFF` is not a node address,
 counted in `rx_wrong_addr`); `sync_count: 0` disables sync on the gateway.
 Nodes at address 0 stay silent.
 
+### Uplink: poll and reply (gateway ≥ 1.9, firmware ≥ 2.6)
+
+Nodes only listen, except when the gateway asks one of them to reply. The
+request rides on the **last** SYNC of a burst (no extra packet):
+
+```
+[ 0xFF | seq | 'S' 'Y' 'N' 'C' | poll_addr | token | 0 × 24 ]
+```
+
+The polled node waits `REPLY_DELAY_US` (300 µs, time for the gateway to
+switch to receive mode), then sends a 10-byte reply on its own address
+(`0xE8E8F0F0D2`, which the other nodes do not listen to), no auto-ACK:
+
+| Byte | Field | |
+|---|---|---|
+| 0 | `'R'` | magic |
+| 1 | `addr` | replying node |
+| 2 | `token` | copied from the request |
+| 3 | `fw` | firmware version, major << 4 \| minor |
+| 4-5 | `rx_frames` | frames accepted since boot (wrapping) |
+| 6-7 | `lost_frames` | frames missed since boot, from `frame_id` gaps |
+| 8-9 | `react_us` | node time between the request and the reply |
+
+The gateway listens `poll_window_us` (default 3 ms) after the request and
+derives each node's frame loss from the counter deltas between two replies
+(`GetNodes` → `uplink`). One node per burst at most, round robin, no more
+often than `poll_interval_ms` (0 = off, the default). A lost reply is not
+retried: the node is asked again on its next turn. Firmware < 2.6 ignores
+the request; address 0 never replies.
+
+Bench measurements (250 kbps, node 1, RPi 3B):
+
+| | |
+|---|---|
+| replies | 100 % (699/700 under full load) |
+| round trip (end of request → reply read) | 1.9 ms |
+| radio time per poll | 4.3 ms with a reply, 5.4 ms without (window expiry), of which 1.4 ms is the SYNC copy it replaces |
+| DMX→air latency, light chase | 17.9-19.4 ms without polls, 19.7 ms at 10 polls/s |
+| DMX→air latency, 60 nodes changing (175 ms bursts) | 338 ms without, 338.6 ms polling node 1, 341.2 ms with 59 absent nodes (+0.9 %) |
+| frames lost by the polled node | 0 / 1430 |
+
 ---
 
 ## frame_id logic
@@ -258,7 +299,10 @@ JSON file with three sections:
     "data_rate":    "1mbps",             // "250kbps" | "1mbps" | "2mbps"
     "pa_level":     "max",               // "min" | "low" | "high" | "max"
     "repeat_count": 1,                   // extra TX repetitions per packet
-    "sync_count":   3                    // SYNC copies after each burst (0 = no display sync)
+    "sync_count":   3,                   // SYNC copies after each burst (0 = no display sync)
+    "poll_interval_ms": 0,               // uplink: poll one node at most this often (0 = off)
+    "poll_window_us":   3000,            // uplink: how long to wait for the reply
+    "poll_only":        0                // uplink: poll only this address (bench tests; 0 = all)
   },
   "network": {
     "sacn_timeout_ms":     2000,         // silence → blackout threshold

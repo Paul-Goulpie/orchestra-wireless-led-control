@@ -37,6 +37,13 @@ typedef struct {
     uint64_t lat_count_total;
     int64_t  lat_ns_total;
 
+    /* Uplink polls, cumulative (main thread) */
+    uint64_t poll_sent;
+    uint64_t poll_ok;
+    uint64_t poll_rtt_us_total;   /* over the replies */
+    uint64_t poll_cost_ns_total;  /* radio time spent polling (TX + listen + turnaround) */
+    uint32_t poll_rtt_us_max;
+
     time_t start_time;
 } stats_t;
 
@@ -47,6 +54,9 @@ void stats_print(void);
 
 /* Record a TX burst of `pkts` radio packets that took `dur_ns`. */
 void stats_burst(uint64_t pkts, int64_t dur_ns);
+
+/* Record a poll: total radio time it took, reply round trip (0 = none). */
+void stats_poll(int64_t cost_ns, int ok, uint32_t rtt_us);
 
 /* Record the latency between a DMX change and the end of its TX burst. */
 void stats_latency(int64_t lat_ns);
