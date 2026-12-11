@@ -563,6 +563,19 @@ int main(int argc, char *argv[])
             apply_pending_config(&gw);
             continue;
         }
+        if (gw.scan_state == REQ_WAITING) {
+            uint32_t ms = gw.scan_ms;
+            pthread_mutex_unlock(&gw.mutex);
+            uint16_t hits[RADIO_CHANNELS];
+            int sweeps = radio_scan(ms, hits);   /* between bursts: TX FIFO empty */
+            pthread_mutex_lock(&gw.mutex);
+            memcpy(gw.scan_hits, hits, sizeof(hits));
+            gw.scan_sweeps = sweeps;
+            gw.scan_state  = REQ_DONE;
+            pthread_cond_broadcast(&gw.req_cond);
+            pthread_mutex_unlock(&gw.mutex);
+            continue;
+        }
 
         /* Settings of the active configuration (only this thread swaps it) */
         app_config_t *cfg = gw.cfg;
@@ -604,7 +617,8 @@ int main(int argc, char *argv[])
         /* Frame coalescing: let the rest of the controller frame arrive.
          * Changes that waited during the previous burst are already older
          * than the window and go out at once. */
-        while (gw.pending && g_running && coalesce_ns > 0 && gw.req_state != REQ_WAITING) {
+        while (gw.pending && g_running && coalesce_ns > 0 && gw.req_state != REQ_WAITING &&
+               gw.scan_state != REQ_WAITING) {
             int64_t until = gw.pending_since_ns + coalesce_ns;
             if (now_ns() >= until)
                 break;
@@ -619,9 +633,9 @@ int main(int argc, char *argv[])
             pthread_mutex_unlock(&gw.mutex);
             break;
         }
-        if (gw.req_state == REQ_WAITING && gw.req_cfg) {
+        if ((gw.req_state == REQ_WAITING && gw.req_cfg) || gw.scan_state == REQ_WAITING) {
             pthread_mutex_unlock(&gw.mutex);
-            continue;   /* apply the new configuration first */
+            continue;   /* configuration change / scan first */
         }
 
         /* Snapshot what has to be sent: blackouts, changes, due refreshes */

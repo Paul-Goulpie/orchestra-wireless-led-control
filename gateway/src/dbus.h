@@ -21,6 +21,9 @@
  *   SetBlackout(b on)                  every node off, DMX ignored
  *   SetTestPattern(s name, u seconds)  off, white, red, green, blue, rainbow,
  *                                      chase, address (0 s = until stopped)
+ *   ScanChannels(u duration_ms) -> u sweeps, aq hits
+ *                                   spectrum scan (100-1500 ms, TX paused);
+ *                                   hits[ch] = sweeps with a carrier on ch
  *   property Version     s
  *   property ConfigGeneration u     changes at each applied configuration
  *   signal ConfigChanged(u generation)

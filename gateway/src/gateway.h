@@ -49,6 +49,13 @@ typedef struct {
     int             req_result;     /* 0 = applied */
     char            req_msg[256];
 
+    /* Radio spectrum scan, run by the main thread (serialized by req_serial,
+     * completion on req_cond) */
+    gw_req_state_t  scan_state;
+    uint32_t        scan_ms;
+    int             scan_sweeps;     /* -1 = failed */
+    uint16_t        scan_hits[126];
+
     /* Constant after startup */
     const char     *cfg_path;
     int             dry_run;
@@ -88,6 +95,14 @@ int gw_reload(gw_ctx_t *gw, config_issues_t *iss, char *msg, size_t msg_len);
 int  gw_identify(gw_ctx_t *gw, int address, uint32_t seconds);
 void gw_set_blackout(gw_ctx_t *gw, int on);
 int  gw_set_pattern(gw_ctx_t *gw, const char *name, uint32_t seconds);
+
+/*
+ * Radio spectrum scan (radio_scan) for `duration_ms` (100..1500: nodes
+ * switch their LEDs off after 2 s without packets). Transmission pauses
+ * meanwhile. Returns the number of sweeps and fills hits[126], or -1
+ * (dry-run, radio failure, timeout) with `msg` set.
+ */
+int  gw_scan(gw_ctx_t *gw, uint32_t duration_ms, uint16_t *hits, char *msg, size_t msg_len);
 
 /* malloc'ed JSON documents for the control interface (NULL on error) */
 char *gw_config_json(gw_ctx_t *gw);   /* active configuration source text */

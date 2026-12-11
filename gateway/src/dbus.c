@@ -8,6 +8,7 @@
 
 #include "dbus.h"
 #include "version.h"
+#include "radio.h"
 #include "log.h"
 
 #include <systemd/sd-bus.h>
@@ -173,6 +174,26 @@ static int m_pattern(sd_bus_message *m, void *ud, sd_bus_error *e)
     return sd_bus_reply_method_return(m, "");
 }
 
+static int m_scan(sd_bus_message *m, void *ud, sd_bus_error *e)
+{
+    uint32_t ms;
+    int r = sd_bus_message_read(m, "u", &ms);
+    if (r < 0) return r;
+    uint16_t hits[RADIO_CHANNELS];
+    char     msg[128];
+    int sweeps = gw_scan((gw_ctx_t *)ud, ms, hits, msg, sizeof(msg));
+    if (sweeps < 0)
+        return sd_bus_error_setf(e, INTERFACE ".Error.ScanFailed", "%s", msg);
+
+    sd_bus_message *reply = NULL;
+    if ((r = sd_bus_message_new_method_return(m, &reply)) < 0) return r;
+    if ((r = sd_bus_message_append(reply, "u", (uint32_t)sweeps)) >= 0 &&
+        (r = sd_bus_message_append_array(reply, 'q', hits, sizeof(hits))) >= 0)
+        r = sd_bus_send(NULL, reply, NULL);
+    sd_bus_message_unref(reply);
+    return r;
+}
+
 static int p_version(sd_bus *bus, const char *path, const char *iface,
                      const char *prop, sd_bus_message *reply, void *ud,
                      sd_bus_error *e)
@@ -212,6 +233,9 @@ static const sd_bus_vtable g_vtable[] = {
                             m_blackout, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD_WITH_ARGS("SetTestPattern", SD_BUS_ARGS("s", name, "u", seconds), SD_BUS_NO_RESULT,
                             m_pattern, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD_WITH_ARGS("ScanChannels", SD_BUS_ARGS("u", duration_ms),
+                            SD_BUS_RESULT("u", sweeps, "aq", hits),
+                            m_scan, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_PROPERTY("Version", "s", p_version, 0, SD_BUS_VTABLE_PROPERTY_CONST),
     SD_BUS_PROPERTY("ConfigGeneration", "u", p_generation, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
     SD_BUS_SIGNAL_WITH_ARGS("ConfigChanged", SD_BUS_ARGS("u", generation), 0),

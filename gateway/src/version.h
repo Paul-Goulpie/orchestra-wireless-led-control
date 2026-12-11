@@ -2,6 +2,6 @@
 #define VERSION_H
 
 #define APP_NAME    "orchgateway"
-#define APP_VERSION "1.7.0"
+#define APP_VERSION "1.8.0"
 
 #endif /* VERSION_H */

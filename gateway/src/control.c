@@ -229,6 +229,53 @@ int gw_set_pattern(gw_ctx_t *gw, const char *name, uint32_t seconds)
     return 0;
 }
 
+/* -----------------------------------------------------------------------
+ * Spectrum scan
+ * --------------------------------------------------------------------- */
+
+#define SCAN_MIN_MS 100
+#define SCAN_MAX_MS 1500
+
+int gw_scan(gw_ctx_t *gw, uint32_t duration_ms, uint16_t *hits, char *msg, size_t msg_len)
+{
+    msg[0] = '\0';
+    if (gw->dry_run) {
+        snprintf(msg, msg_len, "no radio in dry-run mode");
+        return -1;
+    }
+    if (duration_ms < SCAN_MIN_MS) duration_ms = SCAN_MIN_MS;
+    if (duration_ms > SCAN_MAX_MS) duration_ms = SCAN_MAX_MS;
+
+    pthread_mutex_lock(&gw->req_serial);
+    pthread_mutex_lock(&gw->mutex);
+    gw->scan_ms     = duration_ms;
+    gw->scan_sweeps = -1;
+    gw->scan_state  = REQ_WAITING;
+    pthread_cond_signal(&gw->cond);
+
+    int64_t deadline = gw_now_ns() + REQ_TIMEOUT_NS;
+    struct timespec ts = { .tv_sec  = (time_t)(deadline / 1000000000LL),
+                           .tv_nsec = (long)(deadline % 1000000000LL) };
+    int rc = 0;
+    while (gw->scan_state != REQ_DONE && rc != ETIMEDOUT)
+        rc = pthread_cond_timedwait(&gw->req_cond, &gw->mutex, &ts);
+
+    int sweeps = -1;
+    if (gw->scan_state == REQ_DONE) {
+        sweeps = gw->scan_sweeps;
+        memcpy(hits, gw->scan_hits, sizeof(gw->scan_hits));
+        if (sweeps < 0) snprintf(msg, msg_len, "radio not available");
+    } else {
+        snprintf(msg, msg_len, "timeout: the main thread did not run the scan");
+    }
+    gw->scan_state = REQ_IDLE;
+    pthread_mutex_unlock(&gw->mutex);
+    pthread_mutex_unlock(&gw->req_serial);
+    if (sweeps >= 0)
+        LOG_INFO("Radio scan: %u ms, %d sweep(s)", duration_ms, sweeps);
+    return sweeps;
+}
+
 uint32_t gw_config_generation(gw_ctx_t *gw)
 {
     pthread_mutex_lock(&gw->mutex);
