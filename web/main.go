@@ -13,11 +13,12 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
 
-const version = "1.1.0"
+const version = "1.2.0"
 
 //go:embed all:ui/dist
 var uiFiles embed.FS
@@ -77,7 +78,13 @@ func main() {
 		}
 		gw = real
 	}
-	srv := NewServer(gw, logs, NewAuth(set), NewHub(gw), set, ui)
+	hist := NewHistory(filepath.Join(filepath.Dir(*settingsPath), "history"), gw)
+	hub := NewHub(gw)
+	hub.OnConfig = func(gen uint32) { hist.Capture(gen, "external (D-Bus, reload or file)") }
+	hub.Locked = set.Locked
+	hub.Start()
+	go hist.Capture(0, "running configuration")
+	srv := NewServer(gw, logs, NewAuth(set), hub, set, hist, ui)
 
 	addr := set.Listen
 	if *listen != "" {

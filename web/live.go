@@ -24,13 +24,19 @@ type Hub struct {
 	mu      sync.Mutex
 	clients map[chan Event]struct{}
 	wake    chan struct{}
+
+	// OnConfig is called (in its own goroutine) on every ConfigChanged
+	OnConfig func(gen uint32)
+	// Locked reports the show lock, included in the status events
+	Locked func() bool
 }
 
 func NewHub(gw GatewayClient) *Hub {
-	h := &Hub{gw: gw, clients: map[chan Event]struct{}{}, wake: make(chan struct{}, 1)}
-	go h.run()
-	return h
+	return &Hub{gw: gw, clients: map[chan Event]struct{}{}, wake: make(chan struct{}, 1)}
 }
+
+// Start runs the poller (after OnConfig / Locked are set)
+func (h *Hub) Start() { go h.run() }
 
 func (h *Hub) Subscribe() chan Event {
 	ch := make(chan Event, 16)
@@ -77,11 +83,15 @@ type liveStatus struct {
 	Error   string          `json:"error,omitempty"`
 	Gateway json.RawMessage `json:"gateway,omitempty"`
 	Host    HostInfo        `json:"host"`
+	Locked  bool            `json:"locked"`
 	Time    int64           `json:"t"`
 }
 
 func (h *Hub) pollStatus() {
 	st := liveStatus{Host: ReadHostInfo(), Time: time.Now().UnixMilli()}
+	if h.Locked != nil {
+		st.Locked = h.Locked()
+	}
 	if g, err := h.gw.Status(); err != nil {
 		st.Error = err.Error()
 	} else {
@@ -111,6 +121,9 @@ func (h *Hub) run() {
 			}
 		case gen := <-h.gw.ConfigChanges():
 			h.broadcast("config", map[string]uint32{"generation": gen})
+			if h.OnConfig != nil {
+				go h.OnConfig(gen)
+			}
 		}
 	}
 }

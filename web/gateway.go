@@ -30,6 +30,7 @@ type GatewayClient interface {
 	Identify(address uint8, seconds uint32) error
 	SetBlackout(on bool) error
 	SetTestPattern(name string, seconds uint32) error
+	ScanChannels(durationMs uint32) (uint32, []uint16, error)
 	ConfigChanges() <-chan uint32
 }
 
@@ -145,6 +146,12 @@ func (g *Gateway) SetBlackout(on bool) error {
 
 func (g *Gateway) SetTestPattern(name string, seconds uint32) error {
 	return g.call(3*time.Second, "SetTestPattern", []interface{}{name, seconds})
+}
+
+func (g *Gateway) ScanChannels(durationMs uint32) (sweeps uint32, hits []uint16, err error) {
+	err = g.call(time.Duration(durationMs)*time.Millisecond+6*time.Second, "ScanChannels",
+		[]interface{}{durationMs}, &sweeps, &hits)
+	return
 }
 
 func (g *Gateway) Reload() (bool, []string, error) {

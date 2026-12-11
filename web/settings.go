@@ -15,6 +15,7 @@ type Settings struct {
 	Listen       string `json:"listen"`        // e.g. ":80"
 	PasswordHash string `json:"password_hash"` // bcrypt, empty = not set yet
 	SessionHours int    `json:"session_hours"`
+	ShowLock     bool   `json:"show_lock"` // show mode: changes refused, blackout only
 
 	path string
 	mu   sync.Mutex
@@ -66,6 +67,24 @@ func (s *Settings) SetPasswordHash(hash string) error {
 	s.PasswordHash = hash
 	if err := s.saveLocked(); err != nil {
 		s.PasswordHash = old
+		return err
+	}
+	return nil
+}
+
+func (s *Settings) Locked() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ShowLock
+}
+
+func (s *Settings) SetLock(on bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := s.ShowLock
+	s.ShowLock = on
+	if err := s.saveLocked(); err != nil {
+		s.ShowLock = old
 		return err
 	}
 	return nil

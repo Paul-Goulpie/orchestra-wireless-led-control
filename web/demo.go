@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/rand"
 	"sync"
 	"time"
 
@@ -119,11 +120,11 @@ func (d *Demo) log(level, msg string) {
 
 type demoCfg struct {
 	Radio struct {
-		Channel  int    `json:"channel"`
-		Rate     string `json:"data_rate"`
-		PA       string `json:"pa_level"`
-		Repeat   int    `json:"repeat_count"`
-		Sync     int    `json:"sync_count"`
+		Channel int    `json:"channel"`
+		Rate    string `json:"data_rate"`
+		PA      string `json:"pa_level"`
+		Repeat  int    `json:"repeat_count"`
+		Sync    int    `json:"sync_count"`
 	} `json:"radio"`
 	Universes []struct {
 		ID   int    `json:"id"`
@@ -292,6 +293,29 @@ func (d *Demo) Apply(cfg string) (bool, []string, error) {
 	default:
 	}
 	return true, []string{"applied (demo)"}, nil
+}
+
+// ScanChannels: a Wi-Fi access point on channel 6 (nRF 22-42), a weaker
+// one on channel 11 (47-67), and random noise
+func (d *Demo) ScanChannels(durationMs uint32) (uint32, []uint16, error) {
+	time.Sleep(time.Duration(durationMs) * time.Millisecond)
+	sweeps := durationMs / 95
+	hits := make([]uint16, 126)
+	for ch := range hits {
+		p := 0.01
+		if ch >= 22 && ch <= 42 {
+			p = 0.55 - math.Abs(float64(ch-32))*0.04
+		} else if ch >= 47 && ch <= 67 {
+			p = 0.25 - math.Abs(float64(ch-57))*0.02
+		}
+		for i := uint32(0); i < sweeps; i++ {
+			if rand.Float64() < p {
+				hits[ch]++
+			}
+		}
+	}
+	d.log("INF", fmt.Sprintf("Radio scan: %d ms, %d sweep(s)", durationMs, sweeps))
+	return sweeps, hits, nil
 }
 
 func (d *Demo) Reload() (bool, []string, error) { return true, []string{"reloaded (demo)"}, nil }

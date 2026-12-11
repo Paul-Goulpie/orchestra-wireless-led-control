@@ -24,8 +24,8 @@ const (
 type Auth struct {
 	settings *Settings
 	mu       sync.Mutex
-	sessions map[string]time.Time      // token -> expiry
-	failures map[string][]time.Time    // client IP -> recent failures
+	sessions map[string]time.Time   // token -> expiry
+	failures map[string][]time.Time // client IP -> recent failures
 }
 
 func NewAuth(s *Settings) *Auth {

@@ -4,8 +4,6 @@ package main
 
 import (
 	"encoding/json"
-
-	"github.com/godbus/dbus/v5"
 	"fmt"
 	"io"
 	"io/fs"
@@ -13,7 +11,10 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/godbus/dbus/v5"
 )
 
 const maxConfigBytes = 512 * 1024
@@ -26,11 +27,13 @@ type Server struct {
 	ui    fs.FS
 	files http.Handler
 	logs  LogSource
+	hist  *History
 	mux   *http.ServeMux
+	scan  sync.Mutex
 }
 
-func NewServer(gw GatewayClient, logs LogSource, auth *Auth, hub *Hub, set *Settings, ui fs.FS) *Server {
-	s := &Server{gw: gw, logs: logs, auth: auth, hub: hub, set: set, ui: ui,
+func NewServer(gw GatewayClient, logs LogSource, auth *Auth, hub *Hub, set *Settings, hist *History, ui fs.FS) *Server {
+	s := &Server{gw: gw, logs: logs, auth: auth, hub: hub, set: set, hist: hist, ui: ui,
 		files: http.FileServer(http.FS(ui)), mux: http.NewServeMux()}
 
 	// Public
@@ -40,17 +43,21 @@ func NewServer(gw GatewayClient, logs LogSource, auth *Auth, hub *Hub, set *Sett
 
 	// Authenticated
 	s.mux.HandleFunc("/api/logout", s.authed(s.post(s.handleLogout)))
-	s.mux.HandleFunc("/api/password", s.authed(s.post(s.handlePassword)))
+	s.mux.HandleFunc("/api/password", s.authed(s.post(s.unlocked(s.handlePassword))))
+	s.mux.HandleFunc("/api/lock", s.authed(s.post(s.handleLock)))
+	s.mux.HandleFunc("/api/history", s.authed(s.handleHistoryList))
+	s.mux.HandleFunc("/api/history/", s.authed(s.handleHistoryItem))
+	s.mux.HandleFunc("/api/radio/scan", s.authed(s.post(s.unlocked(s.handleScan))))
 	s.mux.HandleFunc("/api/status", s.authed(s.handleStatus))
 	s.mux.HandleFunc("/api/nodes", s.authed(s.handleNodes))
 	s.mux.HandleFunc("/api/config", s.authed(s.handleConfig))
 	s.mux.HandleFunc("/api/config/validate", s.authed(s.post(s.handleValidate)))
-	s.mux.HandleFunc("/api/config/apply", s.authed(s.post(s.handleApply)))
-	s.mux.HandleFunc("/api/config/reload", s.authed(s.post(s.handleReload)))
+	s.mux.HandleFunc("/api/config/apply", s.authed(s.post(s.unlocked(s.handleApply))))
+	s.mux.HandleFunc("/api/config/reload", s.authed(s.post(s.unlocked(s.handleReload))))
 	s.mux.HandleFunc("/api/config/export", s.authed(s.handleExport))
-	s.mux.HandleFunc("/api/identify", s.authed(s.post(s.handleIdentify)))
+	s.mux.HandleFunc("/api/identify", s.authed(s.post(s.unlocked(s.handleIdentify))))
 	s.mux.HandleFunc("/api/blackout", s.authed(s.post(s.handleBlackout)))
-	s.mux.HandleFunc("/api/pattern", s.authed(s.post(s.handlePattern)))
+	s.mux.HandleFunc("/api/pattern", s.authed(s.post(s.unlocked(s.handlePattern))))
 	s.mux.HandleFunc("/api/logs", s.authed(s.handleLogs))
 	s.mux.HandleFunc("/api/logs/stream", s.authed(s.handleLogStream))
 	s.mux.HandleFunc("/api/live", s.authed(s.handleLive))
@@ -110,6 +117,18 @@ func (s *Server) post(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// unlocked refuses the request while the show lock is on (blackout and
+// read-only endpoints stay available)
+func (s *Server) unlocked(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.set.Locked() {
+			writeError(w, http.StatusLocked, "show mode is on: unlock it first")
+			return
+		}
+		h(w, r)
+	}
+}
+
 func decode(r *http.Request, v interface{}) error {
 	return json.NewDecoder(r.Body).Decode(v)
 }
@@ -124,6 +143,7 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"authenticated": s.auth.Valid(r),
 		"setup_needed":  !s.set.PasswordSet(),
+		"locked":        s.set.Locked(),
 		"version":       version,
 	})
 }
@@ -134,7 +154,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "too many failed attempts, wait a minute")
 		return
 	}
-	var req struct{ Password string `json:"password"` }
+	var req struct {
+		Password string `json:"password"`
+	}
 	if decode(r, &req) != nil {
 		writeError(w, http.StatusBadRequest, "invalid request")
 		return
@@ -156,7 +178,9 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "password already set")
 		return
 	}
-	var req struct{ Password string `json:"password"` }
+	var req struct {
+		Password string `json:"password"`
+	}
 	if decode(r, &req) != nil {
 		writeError(w, http.StatusBadRequest, "invalid request")
 		return
@@ -278,12 +302,16 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.hist.Note("web · " + clientIP(r))
 	applied, msgs, err := s.gw.Apply(text)
 	if err != nil {
 		gatewayError(w, err)
 		return
 	}
 	log.Printf("configuration apply from %s: applied=%v", clientIP(r), applied)
+	if applied {
+		s.hist.Capture(0, "web · "+clientIP(r))
+	}
 	if msgs == nil {
 		msgs = []string{}
 	}
@@ -291,6 +319,7 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
+	s.hist.Note("reload from file · " + clientIP(r))
 	applied, msgs, err := s.gw.Reload()
 	if err != nil {
 		gatewayError(w, err)
@@ -348,7 +377,9 @@ func (s *Server) handleIdentify(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleBlackout(w http.ResponseWriter, r *http.Request) {
-	var req struct{ On bool `json:"on"` }
+	var req struct {
+		On bool `json:"on"`
+	}
 	if decode(r, &req) != nil {
 		writeError(w, http.StatusBadRequest, "invalid request")
 		return
@@ -376,6 +407,115 @@ func (s *Server) handlePattern(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("test pattern %q from %s", req.Name, clientIP(r))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// ---- show lock --------------------------------------------------------------
+
+func (s *Server) handleLock(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		On       bool   `json:"on"`
+		Password string `json:"password"`
+	}
+	if decode(r, &req) != nil {
+		writeError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	ip := clientIP(r)
+	if !req.On { // unlocking needs the password: no accidental unlock
+		if s.auth.Blocked(ip) {
+			writeError(w, http.StatusTooManyRequests, "too many failed attempts, wait a minute")
+			return
+		}
+		if !s.auth.CheckPassword(req.Password) {
+			s.auth.fail(ip)
+			writeError(w, http.StatusForbidden, "wrong password")
+			return
+		}
+	}
+	if err := s.set.SetLock(req.On); err != nil {
+		writeError(w, http.StatusInternalServerError, "cannot save: "+err.Error())
+		return
+	}
+	log.Printf("show lock %v from %s", req.On, ip)
+	s.hub.pollStatus() // every open page sees it now
+	writeJSON(w, http.StatusOK, map[string]bool{"locked": req.On})
+}
+
+// ---- history ----------------------------------------------------------------
+
+func (s *Server) handleHistoryList(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.hist.List())
+}
+
+// GET /api/history/{id}, GET /api/history/{id}/download,
+// POST /api/history/{id}/restore
+func (s *Server) handleHistoryItem(w http.ResponseWriter, r *http.Request) {
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/history/"), "/")
+	id, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || len(parts) > 2 {
+		writeError(w, http.StatusNotFound, "unknown history entry")
+		return
+	}
+	e, ok := s.hist.Get(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, "unknown history entry")
+		return
+	}
+	action := ""
+	if len(parts) == 2 {
+		action = parts[1]
+	}
+	switch action {
+	case "":
+		writeJSON(w, http.StatusOK, e)
+	case "download":
+		t, _ := time.Parse(time.RFC3339, e.Time)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Disposition", `attachment; filename="orchgateway-`+t.Format("20060102-150405")+`.json"`)
+		io.WriteString(w, e.Config)
+	case "restore":
+		s.post(s.unlocked(func(w http.ResponseWriter, r *http.Request) {
+			s.hist.Note("restore of " + e.Time + " · " + clientIP(r))
+			applied, msgs, err := s.gw.Apply(e.Config)
+			if err != nil {
+				gatewayError(w, err)
+				return
+			}
+			log.Printf("configuration %d restored from %s: applied=%v", id, clientIP(r), applied)
+			if msgs == nil {
+				msgs = []string{}
+			}
+			writeJSON(w, http.StatusOK, map[string]interface{}{"applied": applied, "messages": msgs})
+		}))(w, r)
+	default:
+		writeError(w, http.StatusNotFound, "unknown action")
+	}
+}
+
+// ---- radio scan -------------------------------------------------------------
+
+func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DurationMs int `json:"duration_ms"`
+	}
+	if decode(r, &req) != nil || req.DurationMs < 0 || req.DurationMs > 1500 {
+		writeError(w, http.StatusBadRequest, "duration_ms must be 100-1500")
+		return
+	}
+	if req.DurationMs == 0 {
+		req.DurationMs = 1000
+	}
+	if !s.scan.TryLock() {
+		writeError(w, http.StatusConflict, "a scan is already running")
+		return
+	}
+	defer s.scan.Unlock()
+	sweeps, hits, err := s.gw.ScanChannels(uint32(req.DurationMs))
+	if err != nil {
+		overrideError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"sweeps": sweeps, "hits": hits})
 }
 
 // ---- logs -------------------------------------------------------------------
