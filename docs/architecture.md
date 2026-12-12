@@ -147,12 +147,27 @@ switch to receive mode), then sends a 10-byte reply on its own address
 | 6-7 | `lost_frames` | frames missed since boot, from `frame_id` gaps |
 | 8-9 | `react_us` | node time between the request and the reply |
 
-The gateway listens `poll_window_us` (default 3 ms) after the request and
+The gateway listens `poll_window_us` (default 2.5 ms) after the request and
 derives each node's frame loss from the counter deltas between two replies
 (`GetNodes` → `uplink`). One node per burst at most, round robin, no more
 often than `poll_interval_ms` (0 = off, the default). A lost reply is not
 retried: the node is asked again on its next turn. Firmware < 2.6 ignores
 the request; address 0 never replies.
+
+**Free radio only** (gateway ≥ 1.10): no poll while DMX changes are going out.
+A poll waits until no change, override or blackout was sent for
+`poll_idle_ms` (default 300 ms), so a cue or an effect is never delayed by
+one: during a chase the nodes are simply not polled. A static scene, even
+with the controller still streaming, polls normally (the refreshes are not
+changes). Only the first change after a still period can wait for the poll
+in progress, ≤ 5 ms. `poll_idle_ms: 0` restores polling at any time.
+
+**Presence** (`uplink.presence` in `GetNodes`, dot on each node in the web
+interface): `present` once the node answered and as long as fewer than 2
+polls in a row went unanswered, `absent` after 2 unanswered polls (node off,
+out of range, or firmware < 2.6), `pending` before. With `poll_interval_ms`
+at 250, a 60-node rig is checked every 15 s of stillness: a node is reported
+absent ~30 s after it disappears, for ~2 % of airtime (~5 ms per poll).
 
 Bench measurements (250 kbps, node 1, RPi 3B):
 
@@ -164,6 +179,8 @@ Bench measurements (250 kbps, node 1, RPi 3B):
 | DMX→air latency, light chase | 17.9-19.4 ms without polls, 19.7 ms at 10 polls/s |
 | DMX→air latency, 60 nodes changing (175 ms bursts) | 338 ms without, 338.6 ms polling node 1, 341.2 ms with 59 absent nodes (+0.9 %) |
 | frames lost by the polled node | 0 / 1430 |
+| polls during a chase or a full change, `poll_idle_ms` 300 | 0 (latency identical to polling off) |
+| polls on a still scene (controller streaming), 100 ms interval | 179 in 20 s |
 
 ---
 
@@ -301,7 +318,8 @@ JSON file with three sections:
     "repeat_count": 1,                   // extra TX repetitions per packet
     "sync_count":   3,                   // SYNC copies after each burst (0 = no display sync)
     "poll_interval_ms": 0,               // uplink: poll one node at most this often (0 = off)
-    "poll_window_us":   3000,            // uplink: how long to wait for the reply
+    "poll_idle_ms":     300,             // uplink: only after this long without DMX change (0 = any time)
+    "poll_window_us":   2500,            // uplink: how long to wait for the reply
     "poll_only":        0                // uplink: poll only this address (bench tests; 0 = all)
   },
   "network": {

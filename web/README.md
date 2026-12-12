@@ -23,6 +23,12 @@ screenshots` regenerates them.
 - **Dashboard** — sACN universes and their sources (name, IP, frame rate),
   radio activity (packets/s, airtime, burst time, DMX→air latency), live node
   colours as sent, host health (temperature, load, memory, addresses).
+- **Node presence** — with `radio.poll_interval_ms` set (Configuration →
+  Radio), the gateway asks the nodes in turn whether they are there, only
+  while the DMX is still: a green dot on a node that answered, a red one
+  (and a red border) after two unanswered polls. The tooltip gives the
+  firmware version, when it was last seen and its frame loss; the nodes
+  header counts present / absent nodes. Needs firmware ≥ 2.6.
 - **Show control** — blackout, test patterns (colours, rainbow, chase, node
   address in binary to check the jumpers) for a chosen duration; click a
   node in the grid to make it blink (identify). A banner on every page shows
