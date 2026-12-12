@@ -341,7 +341,11 @@
         <div class="grid grid-cols-2 gap-4">
           <div><label class="label" for="rep">Repeats per packet</label><input id="rep" type="number" min="0" max="5" class="input" bind:value={model.radio.repeat_count} placeholder="1" /></div>
           <div><label class="label" for="sync">SYNC copies per burst</label><input id="sync" type="number" min="0" max="10" class="input" bind:value={model.radio.sync_count} placeholder="3" /></div>
+          <div><label class="label" for="poll">Presence poll interval (ms, 0 = off)</label><input id="poll" type="number" min="0" max="60000" step="50" class="input" bind:value={model.radio.poll_interval_ms} placeholder="0" /></div>
+          <div><label class="label" for="pidle">Poll only after (ms without DMX change)</label><input id="pidle" type="number" min="0" max="60000" step="50" class="input" bind:value={model.radio.poll_idle_ms} placeholder="300" /></div>
         </div>
+        <p class="-mt-2 text-[11px] text-slate-500">Polling asks one node at a time to answer (firmware ≥ 2.6), only while the DMX is still, so it never delays a cue.
+          About 5 ms of radio per poll: at 250 ms a 60-node rig is checked every 15 s.</p>
         <button class="flex items-center gap-1 text-xs text-slate-400 hover:text-slate-200" onclick={() => (advanced = !advanced)}>
           <Icon name="chevron" class="size-3.5 transition {advanced ? 'rotate-180' : ''}" />Hardware (SPI, GPIO)
         </button>

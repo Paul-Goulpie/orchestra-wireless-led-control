@@ -138,6 +138,8 @@ type demoCfg struct {
 		PA      string `json:"pa_level"`
 		Repeat  int    `json:"repeat_count"`
 		Sync    int    `json:"sync_count"`
+		Poll    int    `json:"poll_interval_ms"`
+		Idle    *int   `json:"poll_idle_ms"`
 	} `json:"radio"`
 	Universes []struct {
 		ID   int    `json:"id"`
@@ -177,11 +179,20 @@ func (d *Demo) Status() (json.RawMessage, error) {
 		})
 	}
 	wave := 0.5 + 0.5*math.Sin(up/6)
+	idle := 300
+	if c.Radio.Idle != nil {
+		idle = *c.Radio.Idle
+	}
+	polls := 0
+	if c.Radio.Poll > 0 {
+		polls = int(up * 1000 / float64(c.Radio.Poll) / 3) // only while the DMX is still
+	}
 	st := map[string]interface{}{
-		"version": "1.8.1", "uptime_s": int(up), "dry_run": false,
+		"version": "1.10.0", "uptime_s": int(up), "dry_run": false,
 		"config_path": "/etc/orchgateway.json", "config_generation": d.gen,
 		"radio": map[string]interface{}{"chip": "nRF24L01+", "channel": c.Radio.Channel,
-			"data_rate": c.Radio.Rate, "pa_level": c.Radio.PA, "repeat_count": c.Radio.Repeat, "sync_count": c.Radio.Sync},
+			"data_rate": c.Radio.Rate, "pa_level": c.Radio.PA, "repeat_count": c.Radio.Repeat, "sync_count": c.Radio.Sync,
+			"poll_interval_ms": c.Radio.Poll, "poll_idle_ms": idle},
 		"num_nodes": len(c.Nodes), "sacn_timeout_ms": 2000,
 		"override": d.overrideStatus(),
 		"counters": map[string]interface{}{
@@ -190,6 +201,7 @@ func (d *Demo) Status() (json.RawMessage, error) {
 			"radio_sync": int(up * 5), "bursts": int(up * 5),
 			"burst_packets": int(up * (400 + 200*wave)), "burst_time_us": int(up * (500000 + 250000*wave)),
 			"latency_samples": int(up * 300), "latency_total_us": int(up * 300 * (60000 + 30000*wave)),
+			"poll_sent": polls, "poll_ok": polls * 58 / 60,
 		},
 		"universes": univs,
 	}
@@ -266,9 +278,27 @@ func (d *Demo) Nodes() (json.RawMessage, error) {
 		out = append(out, map[string]interface{}{
 			"address": n.Address, "name": n.Name, "universe_id": n.Universe, "dmx_start": n.DmxStart,
 			"num_leds": n.NumLeds, "active": true, "rgb": rgb, "last_tx_ms_ago": 40, "overridden": over,
+			"uplink": demoUplink(c.Radio.Poll, n.Address, i, len(c.Nodes), t),
 		})
 	}
 	return json.Marshal(out)
+}
+
+// demoUplink simulates the presence polls: two nodes of the rig never answer
+func demoUplink(pollMs, addr, i, count int, t float64) interface{} {
+	if pollMs <= 0 {
+		return nil
+	}
+	round := float64(pollMs*count) / 1000 * 3 // seconds per full round, DMX still 1/3 of the time
+	polls := int(t/round) + 1
+	if addr == 23 || addr == 47 {
+		return map[string]interface{}{"polls": polls + 1, "replies": 0, "miss_streak": polls + 1,
+			"presence": "absent", "seen_ms_ago": nil}
+	}
+	seen := int(math.Mod(t+float64(i)*round/float64(count), round) * 1000)
+	return map[string]interface{}{"polls": polls, "replies": polls, "miss_streak": 0, "presence": "present",
+		"firmware": "2.6", "seen_ms_ago": seen, "loss_pct": float64(i%4) * 0.1, "rx_frames": int(t * 30),
+		"lost_frames": i % 4, "rtt_us": 1880, "react_us": 304}
 }
 
 func (d *Demo) overrideStatus() map[string]interface{} {

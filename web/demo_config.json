@@ -8,7 +8,9 @@
     "pa_level": "low",
     "repeat_count": 1,
     "irq_pin": 70,
-    "sync_count": 3
+    "sync_count": 3,
+    "poll_interval_ms": 250,
+    "poll_idle_ms": 300
   },
   "network": {
     "sacn_timeout_ms": 2000,

@@ -17,6 +17,9 @@
   let r = $derived(live.rates);
   let activeUniverses = $derived(g ? g.universes.filter((u) => u.active).length : 0);
   let litNodes = $derived(live.nodes.filter((n) => /[1-9a-f]/.test(n.rgb)).length);
+  let present = $derived(live.nodes.filter((n) => n.uplink?.presence === 'present').length);
+  let absent = $derived(live.nodes.filter((n) => n.uplink?.presence === 'absent').length);
+  let polled = $derived(live.nodes.some((n) => n.uplink));
 
   function tempClass(t) {
     if (t == null) return 'text-slate-400';
@@ -90,6 +93,10 @@
         <div><dt class="text-xs text-slate-500">PA level</dt><dd class="font-medium">{g.radio.pa_level}</dd></div>
         <div><dt class="text-xs text-slate-500">Repeats / SYNC</dt><dd class="font-medium">{g.radio.repeat_count} / {g.radio.sync_count}</dd></div>
         <div><dt class="text-xs text-slate-500">Packets sent</dt><dd class="font-medium tabular-nums">{num(g.counters.radio_tx)}</dd></div>
+        <div class="col-span-2"><dt class="text-xs text-slate-500">Node polling</dt><dd class="font-medium" title={g.radio.poll_interval_ms ? `one node per poll, only after ${g.radio.poll_idle_ms} ms without DMX change` : 'radio.poll_interval_ms = 0'}>{#if g.radio.poll_interval_ms}
+          every {g.radio.poll_interval_ms} ms while DMX is still
+          {#if g.counters.poll_sent}<span class="block text-xs text-slate-500">{num(100 * g.counters.poll_ok / g.counters.poll_sent, 0)} % of the polls answered</span>{/if}
+        {:else}<span class="text-slate-500">off</span>{/if}</dd></div>
       </dl>
     {/if}
   </div>
@@ -160,7 +167,7 @@
 <div class="card mt-3 p-5">
   <div class="mb-4 flex items-center justify-between">
     <div class="card-title">Nodes · as sent</div>
-    <span class="text-xs text-slate-500"><span class="hidden sm:inline">Click a node to make it blink (10 s) · </span>{litNodes}/{live.nodes.length} lit</span>
+    <span class="text-xs text-slate-500"><span class="hidden sm:inline">Click a node to make it blink (10 s){' · '}</span>{litNodes}/{live.nodes.length} lit{#if polled}{' · '}<span class="text-emerald-300/90">{present} present</span>{#if absent}{' · '}<span class="text-rose-300">{absent} absent</span>{/if}{/if}</span>
   </div>
   <NodeGrid nodes={live.nodes} identified={ov?.identify ?? 0} onSelect={live.locked ? null : (a) => identify(a, 10)} />
 </div>
