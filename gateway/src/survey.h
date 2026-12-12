@@ -13,6 +13,9 @@
  * spare. The result ranks the settings and recommends the fastest data rate
  * (shortest bursts, lowest latency) that keeps the requested margin.
  *
+ * Only the nodes answering the presence polls take part (an absent node
+ * would fail every point); the others are listed in "absent".
+ *
  * The survey runs on the main thread (it owns the radio); the show output
  * stops meanwhile (the nodes switch their LEDs off after 2 s).
  */

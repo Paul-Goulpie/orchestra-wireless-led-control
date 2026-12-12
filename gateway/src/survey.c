@@ -188,6 +188,8 @@ typedef struct {
     int             num_cfg_nodes;
     sv_node_t       nodes[CONFIG_MAX_NODES];
     int             num_nodes;
+    uint8_t         absent[CONFIG_MAX_NODES];   /* not answering before: left out */
+    int             num_absent;
     uint16_t        hits[RADIO_CHANNELS];
     int             sweeps;
     uint8_t         channels[SURVEY_MAX_CHANNELS];
@@ -388,6 +390,9 @@ static char *run_json(const sv_run_t *r, int final)
         if (r->nodes[i].fw && r->nodes[i].fw < 0x28)
             cJSON_AddItemToArray(old, cJSON_CreateNumber(r->nodes[i].address));
     }
+    cJSON *ab = cJSON_AddArrayToObject(root, "absent");
+    for (int i = 0; i < r->num_absent; i++)
+        cJSON_AddItemToArray(ab, cJSON_CreateNumber(r->absent[i]));
     cJSON *ch = cJSON_AddArrayToObject(root, "channels");
     for (int i = 0; i < r->num_channels; i++)
         cJSON_AddItemToArray(ch, cJSON_CreateNumber(r->channels[i]));
@@ -616,6 +621,10 @@ void survey_run(gw_ctx_t *gw)
     r->num_cfg_nodes = cfg->num_nodes;
     for (int i = 0; i < cfg->num_nodes; i++) {
         if (cfg->nodes[i].no_poll || cfg->nodes[i].address == 0) continue;
+        if (cfg->nodes[i].uplink.miss_streak >= NODE_UPLINK_ABSENT_MISSES) {
+            r->absent[r->num_absent++] = cfg->nodes[i].address;
+            continue;
+        }
         r->nodes[r->num_nodes].address = cfg->nodes[i].address;
         r->nodes[r->num_nodes].fw      = cfg->nodes[i].uplink.fw;
         r->num_nodes++;
@@ -625,7 +634,8 @@ void survey_run(gw_ctx_t *gw)
     uint8_t sync_seq = 0x80;
     if (r->num_nodes == 0) {
         r->state = "failed";
-        snprintf(r->message, sizeof(r->message), "no node to measure (every node has \"poll\": false)");
+        snprintf(r->message, sizeof(r->message), "no node to measure (\"poll\": false, or "
+                 "not answering the presence polls)");
         goto out;
     }
 
