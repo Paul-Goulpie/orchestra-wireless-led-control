@@ -20,6 +20,7 @@
   let present = $derived(live.nodes.filter((n) => n.uplink?.presence === 'present').length);
   let absent = $derived(live.nodes.filter((n) => n.uplink?.presence === 'absent').length);
   let polled = $derived(live.nodes.some((n) => n.uplink));
+  let unpolled = $derived(live.nodes.filter((n) => n.poll === false).length);
 
   function tempClass(t) {
     if (t == null) return 'text-slate-400';
@@ -167,7 +168,7 @@
 <div class="card mt-3 p-5">
   <div class="mb-4 flex items-center justify-between">
     <div class="card-title">Nodes · as sent</div>
-    <span class="text-xs text-slate-500"><span class="hidden sm:inline">Click a node to make it blink (10 s){' · '}</span>{litNodes}/{live.nodes.length} lit{#if polled}{' · '}<span class="text-emerald-300/90">{present} present</span>{#if absent}{' · '}<span class="text-rose-300">{absent} absent</span>{/if}{/if}</span>
+    <span class="text-xs text-slate-500"><span class="hidden sm:inline">Click a node to make it blink (10 s){' · '}</span>{litNodes}/{live.nodes.length} lit{#if polled}{' · '}<span class="text-emerald-300/90">{present} present</span>{#if absent}{' · '}<span class="text-rose-300">{absent} absent</span>{/if}{#if unpolled}{' · '}{unpolled} not polled{/if}{/if}</span>
   </div>
   <NodeGrid nodes={live.nodes} identified={ov?.identify ?? 0} onSelect={live.locked ? null : (a) => identify(a, 10)} />
 </div>

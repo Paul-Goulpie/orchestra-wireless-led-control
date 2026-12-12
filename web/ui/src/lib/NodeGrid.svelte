@@ -16,6 +16,7 @@
   const DOT = { present: 'bg-emerald-400 shadow-[0_0_6px_rgb(52_211_153/0.8)]', absent: 'bg-rose-500', pending: 'bg-slate-600' };
   function presence(u) {
     if (!u) return '';
+    if (u.off) return ' · presence not checked (poll: false)';
     if (u.presence === 'present')
       return ` · present, firmware ${u.firmware}, seen ${ago(u.seen_ms_ago)}` +
              (u.loss_pct != null ? `, ${u.loss_pct} % frames lost` : '');
@@ -34,11 +35,12 @@
          class="group relative rounded-xl border bg-ink-950/60 p-2 text-left transition enabled:hover:border-white/25 enabled:cursor-pointer
                 {identified === n.address ? 'border-white/70 ring-2 ring-white/40 animate-pulse' : n.overridden ? 'border-amber-400/30' : n.uplink?.presence === 'absent' ? 'border-rose-500/30' : 'border-white/[0.06]'}"
          style={on ? `box-shadow: 0 0 22px -6px ${glow(leds)}` : ''}
-         title="{n.name || 'node'} · address {n.address} · universe {n.universe_id} · DMX {n.dmx_start}–{n.dmx_start + n.num_leds * 3 - 1} · last TX {ago(n.last_tx_ms_ago)}{presence(n.uplink)}{onSelect ? ' · click to identify' : ''}">
+         title="{n.name || 'node'} · address {n.address} · universe {n.universe_id} · DMX {n.dmx_start}–{n.dmx_start + n.num_leds * 3 - 1} · last TX {ago(n.last_tx_ms_ago)}{presence(n.poll === false ? { off: true } : n.uplink)}{onSelect ? ' · click to identify' : ''}">
       <div class="flex items-baseline justify-between">
         <span class="font-mono text-[11px] font-semibold {on ? 'text-slate-100' : 'text-slate-500'}">#{n.address}</span>
         <span class="flex items-center gap-1 text-[9px] text-slate-600">U{n.universe_id}
-          {#if n.uplink}<span class="size-1.5 rounded-full {DOT[n.uplink.presence] ?? DOT.pending}" data-presence={n.uplink.presence}></span>{/if}</span>
+          {#if n.poll === false}<span class="size-1.5 rounded-full border border-slate-600" data-presence="off"></span>
+          {:else if n.uplink}<span class="size-1.5 rounded-full {DOT[n.uplink.presence] ?? DOT.pending}" data-presence={n.uplink.presence}></span>{/if}</span>
       </div>
       <div class="mt-1.5 flex gap-[2px]">
         {#each leds as [r, g, b], i (i)}

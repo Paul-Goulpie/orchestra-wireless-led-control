@@ -151,6 +151,7 @@ type demoCfg struct {
 		NumLeds  int    `json:"num_leds"`
 		Universe int    `json:"universe_id"`
 		DmxStart int    `json:"dmx_start"`
+		Poll     *bool  `json:"poll"`
 	} `json:"nodes"`
 }
 
@@ -188,7 +189,7 @@ func (d *Demo) Status() (json.RawMessage, error) {
 		polls = int(up * 1000 / float64(c.Radio.Poll) / 3) // only while the DMX is still
 	}
 	st := map[string]interface{}{
-		"version": "1.10.0", "uptime_s": int(up), "dry_run": false,
+		"version": "1.11.0", "uptime_s": int(up), "dry_run": false,
 		"config_path": "/etc/orchgateway.json", "config_generation": d.gen,
 		"radio": map[string]interface{}{"chip": "nRF24L01+", "channel": c.Radio.Channel,
 			"data_rate": c.Radio.Rate, "pa_level": c.Radio.PA, "repeat_count": c.Radio.Repeat, "sync_count": c.Radio.Sync,
@@ -278,15 +279,16 @@ func (d *Demo) Nodes() (json.RawMessage, error) {
 		out = append(out, map[string]interface{}{
 			"address": n.Address, "name": n.Name, "universe_id": n.Universe, "dmx_start": n.DmxStart,
 			"num_leds": n.NumLeds, "active": true, "rgb": rgb, "last_tx_ms_ago": 40, "overridden": over,
-			"uplink": demoUplink(c.Radio.Poll, n.Address, i, len(c.Nodes), t),
+			"poll":   n.Poll == nil || *n.Poll,
+			"uplink": demoUplink(c.Radio.Poll, n.Address, i, len(c.Nodes), t, n.Poll != nil && !*n.Poll),
 		})
 	}
 	return json.Marshal(out)
 }
 
 // demoUplink simulates the presence polls: two nodes of the rig never answer
-func demoUplink(pollMs, addr, i, count int, t float64) interface{} {
-	if pollMs <= 0 {
+func demoUplink(pollMs, addr, i, count int, t float64, off bool) interface{} {
+	if pollMs <= 0 || off {
 		return nil
 	}
 	round := float64(pollMs*count) / 1000 * 3 // seconds per full round, DMX still 1/3 of the time

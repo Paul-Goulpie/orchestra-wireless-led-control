@@ -160,6 +160,18 @@
   }
   let genFits = $derived(gen.perUniverse * gen.leds * 3 <= 512 && gen.first + gen.count - 1 <= 63);
 
+  // ---- presence polling -------------------------------------------------------
+  // Addresses the gateway reports absent (polled, no reply), still polled in the draft
+  let absentNodes = $derived(model?.nodes ? live.nodes
+    .filter((ln) => ln.uplink?.presence === 'absent' &&
+                    model.nodes.some((n) => n.address === ln.address && n.poll !== false))
+    .map((ln) => ln.address) : []);
+  function skipAbsent() {
+    const set = new Set(absentNodes);
+    for (const n of model.nodes) if (set.has(n.address)) n.poll = false;
+    toast(`${set.size} node(s) no longer polled — apply to confirm`);
+  }
+
   // ---- import / export --------------------------------------------------------
 
   async function importFile(e) {
@@ -191,18 +203,19 @@
       .filter((k) => JSON.stringify(o.network?.[k]) !== JSON.stringify(model.network?.[k]));
     const oNodes = new Map((o.nodes ?? []).map((n) => [n.address, n]));
     const nNodes = new Map((model.nodes ?? []).map((n) => [n.address, n]));
-    let added = 0, removed = 0, remapped = 0, renamed = 0;
+    let added = 0, removed = 0, remapped = 0, renamed = 0, polling = 0;
     for (const [a, n] of nNodes) {
       const p = oNodes.get(a);
       if (!p) added++;
       else if (p.universe_id !== n.universe_id || p.dmx_start !== n.dmx_start || p.num_leds !== n.num_leds) remapped++;
       else if (p.name !== n.name) renamed++;
+      if (p && (p.poll !== false) !== (n.poll !== false)) polling++;
     }
     for (const a of oNodes.keys()) if (!nNodes.has(a)) removed++;
     const oU = new Set((o.universes ?? []).map((u) => u.id));
     const nU = new Set((model.universes ?? []).map((u) => u.id));
     return {
-      radio, net, added, removed, remapped, renamed,
+      radio, net, added, removed, remapped, renamed, polling,
       uAdded: [...nU].filter((x) => !oU.has(x)), uRemoved: [...oU].filter((x) => !nU.has(x)),
       hw: radio.some((k) => ['spi_device', 'spi_speed_hz', 'ce_pin', 'irq_pin'].includes(k)),
     };
@@ -399,6 +412,9 @@
           <Icon name="search" class="absolute left-2.5 top-2.5 size-4 text-slate-500" />
           <input class="input w-48 !pl-8" placeholder="Filter: name, address, u3" bind:value={nodeFilter} />
         </div>
+        {#if absentNodes.length}
+          <button class="btn-ghost text-xs" onclick={skipAbsent} title="Stop polling the {absentNodes.length} node(s) that did not answer: {absentNodes.join(', ')}">Don't poll absent ({absentNodes.length})</button>
+        {/if}
         <button class="btn-ghost text-xs" onclick={() => (genOpen = true)}><Icon name="wand" class="size-3.5" />Generate…</button>
         <button class="btn-ghost text-xs" onclick={addNode}><Icon name="plus" class="size-3.5" />Add node</button>
       </div>
@@ -408,7 +424,8 @@
             <tr class="text-left text-[11px] uppercase tracking-wider text-slate-500">
               <th class="pb-2 pr-2 font-medium">Address</th><th class="pb-2 pr-2 font-medium">Name</th>
               <th class="pb-2 pr-2 font-medium">Universe</th><th class="pb-2 pr-2 font-medium">DMX start</th>
-              <th class="pb-2 pr-2 font-medium">LEDs</th><th class="pb-2 pr-2 font-medium">Channels</th><th></th>
+              <th class="pb-2 pr-2 font-medium">LEDs</th><th class="pb-2 pr-2 font-medium">Channels</th>
+              <th class="pb-2 pr-2 font-medium" title="Presence polling (firmware ≥ 2.6). Untick the addresses with no node behind them.">Poll</th><th></th>
             </tr>
           </thead>
           <tbody>
@@ -425,6 +442,8 @@
                 <td class="py-1.5 pr-2"><input type="number" min="1" max="512" class="input w-24" bind:value={n.dmx_start} /></td>
                 <td class="py-1.5 pr-2"><input type="number" min="1" max="10" class="input w-20" bind:value={n.num_leds} /></td>
                 <td class="py-1.5 pr-2 font-mono text-xs text-slate-400">{n.dmx_start}–{n.dmx_start + (n.num_leds ?? 10) * 3 - 1}</td>
+                <td class="py-1.5 pr-2"><input type="checkbox" class="size-4 accent-violet-400" checked={n.poll !== false}
+                    onchange={(e) => { if (e.currentTarget.checked) delete n.poll; else n.poll = false; }} title="Presence polling" /></td>
                 <td class="py-1.5 text-right"><button class="btn-ghost !p-2 text-slate-500 hover:text-rose-300" onclick={() => model.nodes.splice(i, 1)} title="Remove"><Icon name="trash" /></button></td>
               </tr>
             {/each}
@@ -449,6 +468,7 @@
         {#if changes.removed}<li>{changes.removed} node(s) removed — they are blacked out</li>{/if}
         {#if changes.remapped}<li>{changes.remapped} node(s) remapped — dark until the next controller frame</li>{/if}
         {#if changes.renamed}<li>{changes.renamed} node(s) renamed</li>{/if}
+        {#if changes.polling}<li>presence polling changed on {changes.polling} node(s)</li>{/if}
       </ul>
       {#if changes.radio.includes('channel') || changes.radio.includes('data_rate')}
         <div class="mt-4 flex gap-2 rounded-lg bg-amber-400/10 px-3 py-2 text-sm text-amber-100">
