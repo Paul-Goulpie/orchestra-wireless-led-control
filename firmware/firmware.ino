@@ -1,6 +1,6 @@
 /**
  * Orchestra Wireless LED Control — Node Firmware
- * Version 2.5.0
+ * Version 2.7.0
  *
  * Hardware : RF-Nano (ATmega328P + NRF24L01+)
  * LEDs     : WS2812B x10 per node
@@ -11,6 +11,17 @@
  *   [ 0xFF | seq(1) | 'S' 'Y' 'N' 'C' | 0... ]
  *   While SYNC packets are being received, a new frame is kept pending and
  *   shown on the next SYNC, so that all nodes change at the same time.
+ *
+ * Radio channel (firmware >= 2.7): the node boots on the channel stored in
+ * EEPROM (home channel if none) and follows the gateway announcements:
+ *   SWITCH  [ 0xFF | seq | 'C' 'H' 'A' 'N' | 'S' | ch | rate | 0 | delay(2) | check ]
+ *           change channel in `delay` ms, with every other node
+ *   BEACON  [ 0xFF | seq | 'C' 'H' 'A' 'N' | 'B' | ch | rate | flags | 0 0 | check ]
+ *           the working channel, every second on it and on the home channel;
+ *           flags bit 0 = confirmed by the operator → stored in EEPROM
+ * A node that hears nothing for LOST_MS alternates between the home channel
+ * and its stored channel until it hears the gateway again: whatever the
+ * gateway did meanwhile, the beacon on the home channel brings it back.
  *
  * Radio CRC handles integrity — no software CRC needed.
  *
@@ -23,13 +34,14 @@
 #include <SPI.h>
 #include <RF24.h>
 #include <FastLED.h>
+#include <EEPROM.h>
 
 // ============================================================
 //  Identity
 // ============================================================
 #define APP_NAME    "Orchestra-Node"
-#define APP_VERSION "2.6.0"
-#define APP_VERSION_BYTE 0x26   // reported in uplink replies (major << 4 | minor)
+#define APP_VERSION "2.7.0"
+#define APP_VERSION_BYTE 0x27   // reported in uplink replies (major << 4 | minor)
 
 // ============================================================
 //  Pin assignments  (RF-Nano: CE=D10, CSN=D9, SPI=D11-13)
@@ -59,7 +71,12 @@
 //  Radio
 // ============================================================
 static const uint64_t PIPE_ADDR      = 0xE8E8F0F0E1LL;
+// Home channel: where the node looks for the gateway beacon when it is lost.
+// Fixed at build time with the data rate below; the gateway radio.home_channel
+// / radio.home_data_rate must match.
+#ifndef RADIO_CHANNEL
 #define RADIO_CHANNEL                  76
+#endif
 #define RADIO_PAYLOAD_SIZE             32   // == sizeof(node_packet_v1)
 
 // Data rate, set at build time (make RADIO_RATE_KBPS=250|1000|2000); must
@@ -68,15 +85,16 @@ static const uint64_t PIPE_ADDR      = 0xE8E8F0F0E1LL;
 #ifndef RADIO_RATE_KBPS
 #define RADIO_RATE_KBPS 1000
 #endif
+// Rate codes used on air and in EEPROM (same as the gateway radio_rate_t)
+#define RATE_250K 0
+#define RATE_1M   1
+#define RATE_2M   2
 #if RADIO_RATE_KBPS == 250
-  #define RADIO_DATA_RATE  RF24_250KBPS
-  #define RADIO_RATE_STR   "250 kbps"
+  #define HOME_RATE  RATE_250K
 #elif RADIO_RATE_KBPS == 2000
-  #define RADIO_DATA_RATE  RF24_2MBPS
-  #define RADIO_RATE_STR   "2 Mbps"
+  #define HOME_RATE  RATE_2M
 #elif RADIO_RATE_KBPS == 1000
-  #define RADIO_DATA_RATE  RF24_1MBPS
-  #define RADIO_RATE_STR   "1 Mbps"
+  #define HOME_RATE  RATE_1M
 #else
   #error "RADIO_RATE_KBPS must be 250, 1000 or 2000"
 #endif
@@ -99,6 +117,22 @@ static const uint8_t SYNC_MAGIC[4] = { 'S', 'Y', 'N', 'C' };
 // puts it in the last SYNC of a burst, then listens for the reply.
 #define SYNC_POLL_ADDR  4       // rgb[4]: address of the node asked to reply (0 = none)
 #define SYNC_POLL_TOKEN 5       // rgb[5]: request number, echoed in the reply
+
+// Channel announcements (gateway >= 1.12), same broadcast address as SYNC
+static const uint8_t CHAN_MAGIC[4] = { 'C', 'H', 'A', 'N' };
+#define CHAN_TYPE       4       // 'S' switch | 'B' beacon
+#define CHAN_CHANNEL    5
+#define CHAN_RATE       6       // RATE_*
+#define CHAN_FLAGS      7
+#define CHAN_DELAY      8       // switch: ms until the change (uint16 LE)
+#define CHAN_CHECK      10      // ~(sum of bytes 4..9)
+#define CHAN_CONFIRMED  0x01    // beacon flag: store the channel in EEPROM
+
+// Channel record in EEPROM: two 5-byte records (addresses 0 and 8); the
+// newest valid one wins, a write always goes to the other slot: a power cut
+// while writing leaves the previous record intact.
+#define CHAN_REC_MAGIC  0xC7
+struct ChanRec { uint8_t magic, seq, ch, rate, check; };
 
 // ============================================================
 //  Uplink reply  (node -> gateway, only when polled)
@@ -135,12 +169,14 @@ struct __attribute__((packed)) node_reply_v1 {
                                 // (the gateway sends a keepalive SYNC every second)
 // Show a pending frame anyway if no SYNC comes. Must exceed the longest
 // gateway burst: 60 nodes x 2 copies + 3 SYNC = 123 packets, i.e. ~44 ms at
-// 1 Mbps and ~175 ms at 250 kbps.
-#if RADIO_RATE_KBPS == 250
-#define SYNC_FALLBACK_MS 400UL
-#else
-#define SYNC_FALLBACK_MS 150UL
-#endif
+// 1 Mbps and ~175 ms at 250 kbps (follows the data rate in use).
+#define SYNC_FALLBACK_250K_MS 400UL
+#define SYNC_FALLBACK_MS      150UL
+// Lost gateway: silence before hunting (the gateway sends at least a
+// keepalive SYNC every second), then time spent on each candidate channel
+// (the beacon comes every second)
+#define LOST_MS         4000UL
+#define HUNT_DWELL_MS   2500UL
 
 // ============================================================
 //  Globals
@@ -171,8 +207,24 @@ unsigned long pending_since  = 0;
 bool          sync_seen      = false;
 unsigned long last_sync_ms   = 0;
 
+// Radio channel state
+uint8_t       cur_ch, cur_rate;            // tuned now
+uint8_t       st_ch, st_rate;              // stored in EEPROM (home if none)
+uint8_t       st_seq  = 0;                 // A/B record sequence
+uint8_t       st_slot = 1;                 // slot of the newest record
+unsigned long last_any_rx  = 0;            // any packet, whoever it is for
+bool          hunting      = false;
+bool          sw_pending   = false;        // announced switch
+unsigned long sw_at;
+uint8_t       sw_ch, sw_rate;
+unsigned long sync_fallback_ms = SYNC_FALLBACK_MS;
+
 bool sync_mode() {
     return sync_seen && (millis() - last_sync_ms < SYNC_MODE_MS);
+}
+
+const __FlashStringHelper *rate_str(uint8_t r) {
+    return r == RATE_250K ? F("250 kbps") : r == RATE_2M ? F("2 Mbps") : F("1 Mbps");
 }
 
 // ============================================================
@@ -189,6 +241,10 @@ struct RadioStats {
     uint32_t sync_fallback;  // pending frames shown without SYNC (timeout)
     uint32_t rx_fifo_full;   // RX FIFO found full (3 payloads): packets may have been dropped
     uint32_t replies;        // uplink replies sent
+    uint16_t beacons;        // channel beacons received
+    uint16_t switches;       // announced channel switches received
+    uint16_t hunts;          // channel changes while looking for the gateway
+    uint16_t stores;         // channel stored in EEPROM
 };
 
 static RadioStats stats;
@@ -239,8 +295,8 @@ void stats_step() {
              print_uptime(stats_snap_ms); Serial.println(); break;
     case 2:  Serial.print(F("  addr: "));    Serial.print(my_address);
              Serial.print(F("  mode: "));    Serial.print(test_mode ? F("TEST") : F("normal"));
-             Serial.print(F("  ch: "));      Serial.print(RADIO_CHANNEL);
-             Serial.println(F("  rate: " RADIO_RATE_STR)); break;
+             Serial.print(F("  ch: "));      Serial.print(cur_ch);
+             Serial.print(F("  rate: "));    Serial.println(rate_str(cur_rate)); break;
     case 3:  Serial.println(F("----------------------------")); break;
     case 4:  Serial.print(F("  rx_total       : ")); Serial.println(st.rx_total); break;
     case 5:  Serial.print(F("  rx_wrong_addr  : ")); Serial.println(st.rx_wrong_addr); break;
@@ -255,7 +311,15 @@ void stats_step() {
     case 12: Serial.print(F("  sync_fallback  : ")); Serial.println(st.sync_fallback); break;
     case 13: Serial.print(F("  rx_fifo_full   : ")); Serial.println(st.rx_fifo_full); break;
     case 14: Serial.print(F("  replies        : ")); Serial.println(st.replies); break;
-    case 15: Serial.println(F("============================")); break;
+    case 15: Serial.print(F("  home ch "));       Serial.print(RADIO_CHANNEL);
+             Serial.print(F(" / stored ch "));   Serial.print(st_ch);
+             Serial.print(F(" ")); Serial.print(rate_str(st_rate));
+             Serial.println(hunting ? F("  (hunting)") : F("")); break;
+    case 16: Serial.print(F("  beacons "));      Serial.print(st.beacons);
+             Serial.print(F(" switches "));      Serial.print(st.switches);
+             Serial.print(F(" hunts "));         Serial.print(st.hunts);
+             Serial.print(F(" stores "));        Serial.println(st.stores); break;
+    case 17: Serial.println(F("============================")); break;
     default: stats_line = STATS_IDLE; break;
     }
 }
@@ -338,6 +402,88 @@ void send_reply(uint8_t token, unsigned long t0) {
 }
 
 // ============================================================
+//  Radio channel: tuning, EEPROM (A/B records), announcements
+// ============================================================
+void radio_tune(uint8_t ch, uint8_t rate) {
+    radio.stopListening();
+    radio.setChannel(ch);
+    radio.setDataRate(rate == RATE_250K ? RF24_250KBPS :
+                      rate == RATE_2M   ? RF24_2MBPS   : RF24_1MBPS);
+    radio.flush_rx();
+    radio.startListening();
+    cur_ch           = ch;
+    cur_rate         = rate;
+    sync_fallback_ms = rate == RATE_250K ? SYNC_FALLBACK_250K_MS : SYNC_FALLBACK_MS;
+    last_any_rx      = millis();
+}
+
+static uint8_t rec_check(const ChanRec &r) {
+    return (uint8_t)~(r.magic + r.seq + r.ch + r.rate);
+}
+static bool rec_valid(const ChanRec &r) {
+    return r.magic == CHAN_REC_MAGIC && r.ch <= 125 && r.rate <= RATE_2M &&
+           r.check == rec_check(r);
+}
+
+void chan_load() {
+    ChanRec a, b;
+    EEPROM.get(0, a);
+    EEPROM.get(8, b);
+    bool va = rec_valid(a), vb = rec_valid(b);
+    st_ch   = RADIO_CHANNEL;
+    st_rate = HOME_RATE;
+    if (!va && !vb) return;
+    bool use_b = vb && (!va || (int8_t)(b.seq - a.seq) > 0);
+    const ChanRec &r = use_b ? b : a;
+    st_ch   = r.ch;
+    st_rate = r.rate;
+    st_seq  = r.seq;
+    st_slot = use_b ? 1 : 0;
+}
+
+void chan_store(uint8_t ch, uint8_t rate) {
+    if (ch == st_ch && rate == st_rate) return;   // EEPROM wear: only on change
+    ChanRec r;
+    r.magic = CHAN_REC_MAGIC;
+    r.seq   = st_seq + 1;
+    r.ch    = ch;
+    r.rate  = rate;
+    r.check = rec_check(r);
+    st_slot ^= 1;
+    EEPROM.put(st_slot * 8, r);                    // ~17 ms, once per change
+    st_ch   = ch;
+    st_rate = rate;
+    st_seq  = r.seq;
+    stats.stores++;
+    Serial.print(F("[INFO] Channel stored: ")); Serial.println(ch);
+}
+
+void handle_chan(const uint8_t *p) {
+    uint8_t sum = 0;
+    for (uint8_t i = CHAN_TYPE; i < CHAN_CHECK; i++) sum += p[i];
+    uint8_t ch = p[CHAN_CHANNEL], rate = p[CHAN_RATE];
+    if (p[CHAN_CHECK] != (uint8_t)~sum || ch > 125 || rate > RATE_2M)
+        return;
+    if (p[CHAN_TYPE] == 'S') {
+        // Every copy restates the remaining time: the last one heard wins
+        uint16_t delay_ms = p[CHAN_DELAY] | (uint16_t)p[CHAN_DELAY + 1] << 8;
+        sw_pending = true;
+        sw_at      = millis() + delay_ms;
+        sw_ch      = ch;
+        sw_rate    = rate;
+        stats.switches++;
+    } else if (p[CHAN_TYPE] == 'B') {
+        stats.beacons++;
+        if (ch != cur_ch || rate != cur_rate) {   // switch missed, or found on home
+            radio_tune(ch, rate);
+            Serial.print(F("[INFO] Beacon: channel ")); Serial.println(ch);
+        }
+        if (p[CHAN_FLAGS] & CHAN_CONFIRMED)
+            chan_store(ch, rate);
+    }
+}
+
+// ============================================================
 //  Packet handler
 // ============================================================
 void handle_packet(const node_packet_v1 &pkt) {
@@ -357,6 +503,11 @@ void handle_packet(const node_packet_v1 &pkt) {
         // Address 0 never transmits: it is the discreet way to disable a node
         if (my_address != 0 && pkt.rgb[SYNC_POLL_ADDR] == my_address)
             send_reply(pkt.rgb[SYNC_POLL_TOKEN], t0);
+        return;
+    }
+    if (pkt.dst_addr == SYNC_ADDR &&
+        memcmp(pkt.rgb, CHAN_MAGIC, sizeof(CHAN_MAGIC)) == 0) {
+        handle_chan(pkt.rgb);
         return;
     }
 
@@ -409,12 +560,11 @@ void handle_packet(const node_packet_v1 &pkt) {
 bool radio_init() {
     if (!radio.begin()) return false;
     radio.setPALevel(RF24_PA_LOW);
-    radio.setDataRate(RADIO_DATA_RATE);
-    radio.setChannel(RADIO_CHANNEL);
     radio.setAutoAck(false);                  // broadcast, no ACK
     radio.setPayloadSize(RADIO_PAYLOAD_SIZE);
     radio.openReadingPipe(1, PIPE_ADDR);
-    radio.startListening();
+    chan_load();
+    radio_tune(st_ch, st_rate);               // last confirmed channel, else home
     return true;
 }
 
@@ -455,8 +605,11 @@ void setup() {
         }
     }
 
-    Serial.print(F("Radio OK — " RADIO_RATE_STR ", ch "));
-    Serial.println(RADIO_CHANNEL);
+    Serial.print(F("Radio OK — ch "));  Serial.print(cur_ch);
+    Serial.print(F(" "));                Serial.print(rate_str(cur_rate));
+    Serial.print(F(" (home ch "));       Serial.print(RADIO_CHANNEL);
+    Serial.print(F(" "));                Serial.print(rate_str(HOME_RATE));
+    Serial.println(F(")"));
 
     stats_reset();
     last_valid_rx = millis();
@@ -504,12 +657,37 @@ void loop() {
         while (radio.available(&pipe)) {
             node_packet_v1 pkt;
             radio.read(&pkt, RADIO_PAYLOAD_SIZE);
+            last_any_rx = millis();
+            if (hunting) {
+                hunting = false;
+                Serial.print(F("[INFO] Gateway found on channel ")); Serial.println(cur_ch);
+            }
             handle_packet(pkt);
         }
     }
 
+    // --- Announced channel switch ---
+    if (sw_pending && (long)(millis() - sw_at) >= 0) {
+        sw_pending = false;
+        radio_tune(sw_ch, sw_rate);
+    }
+
+    // --- Gateway lost: alternate between the home and the stored channel ---
+    if (millis() - last_any_rx > (hunting ? HUNT_DWELL_MS : LOST_MS)) {
+        bool on_home = cur_ch == RADIO_CHANNEL && cur_rate == HOME_RATE;
+        if (!hunting) Serial.println(F("[INFO] Gateway lost — hunting"));
+        hunting = true;
+        stats.hunts++;
+        if (!on_home)
+            radio_tune(RADIO_CHANNEL, HOME_RATE);
+        else if (st_ch != RADIO_CHANNEL || st_rate != HOME_RATE)
+            radio_tune(st_ch, st_rate);
+        else
+            last_any_rx = millis();               // nowhere else to look
+    }
+
     // --- Display sync fallback: SYNC lost, show the pending frame anyway ---
-    if (pending && (millis() - pending_since > SYNC_FALLBACK_MS)) {
+    if (pending && (millis() - pending_since > sync_fallback_ms)) {
         pending = false;
         stats.sync_fallback++;
         leds_apply(pending_rgb);
