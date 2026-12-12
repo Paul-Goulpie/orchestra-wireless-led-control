@@ -209,11 +209,13 @@ The gateway serves `org.orchestra.Gateway1` on the system bus (object
 | `GetStatus()` | → `s` | version, radio, cumulative counters, universes and their sACN source (JSON) |
 | `GetNodes()` | → `s` | node mapping and current RGB, as sent (JSON) |
 | `ValidateConfig(s json)` | → `as` | problems found, empty if valid |
-| `ApplyConfig(s json)` | → `b as` | validate, save to the config file (previous one kept as `.bak`), apply; `b` = applied |
+| `ApplyConfig(s json)` | → `b as` | validate, save to the config file (previous one kept as `.bak`), apply; `b` = applied. A channel / data rate change goes on trial instead: saved by `ConfirmRadio`, reverted after 30 s otherwise (another ApplyConfig is refused meanwhile) |
 | `Reload()` | → `b as` | re-read the config file and apply it |
 | `Identify(y address, u seconds)` | | blink a node white at 2 Hz, even during a blackout (0 s = stop) |
 | `SetBlackout(b on)` | | every node off; DMX keeps being received and comes back on release |
 | `SetTestPattern(s name, u seconds)` | | `white`, `red`, `green`, `blue`, `rainbow`, `chase`, `address` (node address in binary on the LEDs), `off`; 0 s = until stopped |
+| `ConfirmRadio()` | → `b s` | keep the radio channel / data rate change on trial (saved; the nodes store it) |
+| `RevertRadio()` | → `b s` | go back to the previous channel now (otherwise automatic after 30 s) |
 | `ScanChannels(u duration_ms)` | → `u aq` | spectrum scan: number of sweeps, and per channel (126) the sweeps that saw a carrier above −64 dBm. 100–1500 ms (below the nodes' 2 s timeout); transmission pauses meanwhile, the LEDs keep their colour |
 | `Version` | property `s` | |
 | `ConfigGeneration` | property `u` | incremented at each applied configuration |

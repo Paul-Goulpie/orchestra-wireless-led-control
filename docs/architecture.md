@@ -67,8 +67,8 @@ deployment.
 | Parameter | Value |
 |-----------|-------|
 | Chip | NRF24L01+ |
-| Frequency | 2.4 GHz, channel 76 |
-| Data rate | **1 Mbps** |
+| Frequency | 2.4 GHz, channel 76 by default (changeable live, see below) |
+| Data rate | **1 Mbps** by default (`make RADIO_RATE_KBPS=250` on the bench) |
 | Payload size | 32 bytes (fixed) |
 | Auto-ACK | Disabled (broadcast) |
 | CRC | Hardware CRC-16 (NRF24L01 built-in) |
@@ -184,6 +184,49 @@ Bench measurements (250 kbps, node 1, RPi 3B):
 | frames lost by the polled node | 0 / 1430 |
 | polls during a chase or a full change, `poll_idle_ms` 300 | 0 (latency identical to polling off) |
 | polls on a still scene (controller streaming), 100 ms interval | 179 in 20 s |
+
+### Channel changes: announced switch and beacon (gateway ≥ 1.12, firmware ≥ 2.7)
+
+The working channel and data rate can be changed from the gateway without
+reflashing the nodes, and a node can never be stranded on the wrong
+channel:
+
+- **Home channel** — the channel / data rate the firmware is built with
+  (`RADIO_CHANNEL`, `RADIO_RATE_KBPS`, default 76 / 1 Mbps). It never
+  changes; the gateway knows it as `radio.home_channel` / `home_data_rate`.
+- **Beacon** — every `beacon_interval_ms` (default 1 s) the gateway sends
+  the working channel on it and, with a ~3 ms hop, on the home channel
+  (2 copies). Not while DMX changes flow, unless 3 periods overdue.
+- **Announced switch** — on a channel / rate change the gateway sends 6
+  SWITCH copies over 300 ms, each giving the time left, then gateway and
+  nodes move together.
+- **Lost node** — a node that hears nothing for 4 s alternates between the
+  home channel and its stored channel (2.5 s each). On the home channel the
+  beacon tells it where the gateway is: it goes there.
+- **Stored channel** — the node boots on the channel stored in its EEPROM
+  (home if none). It stores a channel only when the beacon says it is
+  confirmed: two A/B records with a sequence number and a checksum, the
+  newest valid one wins, so a power cut while writing keeps the previous one.
+- **Trial** — a change applied from the web interface or `ApplyConfig`
+  is on trial for 30 s: the nodes follow it but do not store it, the
+  configuration file keeps the previous channel, presence polls run every
+  100 ms whatever the DMX does. Keep it (`ConfirmRadio`, the web banner):
+  saved, the next beacon tells the nodes to store it. Otherwise
+  (`RevertRadio`, or the deadline) the gateway announces the way back.
+  Other configuration changes are refused meanwhile.
+
+```
+SWITCH  [ 0xFF | 0 | 'C' 'H' 'A' 'N' | 'S' | ch | rate | 0     | delay_ms (LE) | check | 0 × 21 ]
+BEACON  [ 0xFF | 0 | 'C' 'H' 'A' 'N' | 'B' | ch | rate | flags | 0 0           | check | 0 × 21 ]
+rate: 0 = 250 kbps, 1 = 1 Mbps, 2 = 2 Mbps · flags bit 0: confirmed · check = ~(sum of bytes 4..9)
+```
+
+Firmware < 2.7 ignores both (counted in `rx_wrong_addr`) and stays on its
+build channel. Bench (node 1, 250 kbps): the node followed every announced
+change at once (76→40→90→40, 40→1 Mbps), an unconfirmed change came back by
+itself after 30 s with nothing stored; with the gateway moved without
+announcement (beacon off), the node started hunting after 4 s and was back
+1-2 s after the beacon was turned on.
 
 ---
 
@@ -323,7 +366,10 @@ JSON file with three sections:
     "poll_interval_ms": 0,               // uplink: poll one node at most this often (0 = off)
     "poll_idle_ms":     300,             // uplink: only after this long without DMX change (0 = any time)
     "poll_window_us":   2500,            // uplink: how long to wait for the reply
-    "poll_only":        0                // uplink: poll only this address (bench tests; 0 = all)
+    "poll_only":        0,               // uplink: poll only this address (bench tests; 0 = all)
+    "home_channel":     76,              // channel / data rate the node firmware is built with:
+    "home_data_rate":   "1mbps",         //   lost nodes look for the beacon there
+    "beacon_interval_ms": 1000           // channel beacon (0 = off: channel changes not followed)
   },
   "network": {
     "sacn_timeout_ms":     2000,         // silence → blackout threshold

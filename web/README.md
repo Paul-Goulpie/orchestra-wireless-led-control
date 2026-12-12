@@ -13,6 +13,7 @@ editor, logs. A Go server (single static binary, UI embedded) that talks to
 | ![Show control](../docs/images/web/show-control.png) **Show control** — a rainbow test pattern and an identify running; the banner on top of every page stops them. | ![Configuration](../docs/images/web/config.png) **Configuration** — form editor validated live by the gateway. |
 | ![History](../docs/images/web/history.png) **History** — every version the gateway ran, diffed against the active one. | ![Radio spectrum](../docs/images/web/scan.png) **Radio spectrum** — channel activity with the Wi-Fi channels drawn underneath. |
 | ![Logs](../docs/images/web/logs.png) **Logs** — live journal with level filters and search. | ![Show mode](../docs/images/web/show-mode.png) **Show mode** — locked: configuration read-only, blackout still available. |
+| ![Radio change on trial](../docs/images/web/radio-trial.png) **Radio change on trial** — the nodes follow; keep it within 30 s or it is reverted. | |
 | ![Sign in](../docs/images/web/login.png) **Sign in** — the password is chosen at first start. | <img src="../docs/images/web/mobile.png" alt="Mobile" width="240"> **Mobile** — the same interface on a phone. |
 
 The screenshots come from the demo mode (simulated gateway and host); `make
@@ -43,6 +44,12 @@ screenshots` regenerates them.
 - **History** — every configuration the gateway ran (last 50, whatever
   applied it: web, D-Bus, reload), with its source, a diff against the active
   one, download, and "load into the editor" to apply it again.
+- **Radio channel change** — change the channel or data rate in the
+  configuration: the nodes (firmware ≥ 2.7) are told to follow. A banner on
+  every page shows how many polled nodes answer on the new channel and a
+  30 s countdown: "Keep" saves it (the nodes store it), otherwise the
+  gateway goes back by itself. The home channel and the beacon are under
+  Configuration → Radio → Home channel & beacon.
 - **Radio spectrum** — scan of the 126 channels (from the dashboard or the
   radio section of the configuration), Wi-Fi channels drawn underneath,
   quietest channel suggested within the 2.4 GHz ISM band (0–83).
