@@ -34,6 +34,10 @@ typedef struct {
     uint32_t     poll_idle_ms;     /* uplink: poll only once no DMX change went out for this
                                     * long (free radio: no added latency); 0 = any time */
     uint8_t      poll_only;        /* uplink: poll only this address (0 = every node; bench tests) */
+    uint8_t      home_channel;     /* where lost nodes look for the beacon (firmware build) */
+    radio_rate_t home_data_rate;
+    uint32_t     beacon_interval_ms; /* channel beacon period (0 = off: channel changes
+                                      * are not announced and nodes do not follow) */
 } radio_config_t;
 
 #ifdef __cplusplus
@@ -87,6 +91,13 @@ int radio_scan(uint32_t duration_ms, uint16_t *hits /* RADIO_CHANNELS */);
  */
 int radio_poll(const void *poll_pkt, uint8_t len, uint32_t window_us,
                void *reply, uint8_t reply_len, uint32_t *rtt_us);
+
+/*
+ * Send `pkt` `copies` times on another channel / data rate (the home
+ * channel beacon), then come back to the current ones. Between bursts.
+ */
+int radio_send_on(uint8_t channel, radio_rate_t rate, const void *pkt, uint8_t len,
+                  int copies);
 
 /* Release radio resources. */
 void radio_close(void);

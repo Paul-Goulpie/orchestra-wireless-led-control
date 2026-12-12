@@ -56,6 +56,17 @@ typedef struct {
     int             scan_sweeps;     /* -1 = failed */
     uint16_t        scan_hits[126];
 
+    /* Radio channel / data rate change on trial: applied (nodes told to
+     * follow) but not saved; reverted by the main thread at the deadline
+     * unless confirmed. The beacon does not tell the nodes to store it. */
+    int             trial;
+    int64_t         trial_deadline_ns;
+    int             trial_revert;     /* revert now (operator) */
+    char           *trial_prev_json;  /* confirmed configuration to go back to */
+    uint8_t         trial_from_channel;
+    int             trial_from_rate;
+    int             beacon_now;       /* send a beacon right away (confirmation) */
+
     /* Constant after startup */
     const char     *cfg_path;
     int             dry_run;
@@ -82,6 +93,17 @@ void gw_apply_overrides(const gw_ctx_t *gw, app_config_t *cfg);
  */
 int gw_apply_json(gw_ctx_t *gw, const char *json, int persist,
                   config_issues_t *iss, char *msg, size_t msg_len);
+
+/* Seconds to confirm a radio channel / data rate change */
+#define GW_RADIO_TRIAL_S 30
+
+/*
+ * Radio change on trial: keep it (written to the configuration file, nodes
+ * told to store the channel) or go back to the previous configuration now.
+ * Return 0 on success, -1 if no change is on trial, -2 on a write error.
+ */
+int gw_confirm_radio(gw_ctx_t *gw, char *msg, size_t msg_len);
+int gw_revert_radio(gw_ctx_t *gw, char *msg, size_t msg_len);
 
 /* Re-read the configuration file and apply it (see gw_apply_json). */
 int gw_reload(gw_ctx_t *gw, config_issues_t *iss, char *msg, size_t msg_len);

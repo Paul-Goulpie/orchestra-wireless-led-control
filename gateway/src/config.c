@@ -125,6 +125,9 @@ static void set_defaults(app_config_t *cfg)
     cfg->radio.poll_interval_ms = 0;
     cfg->radio.poll_window_us   = 2500;
     cfg->radio.poll_idle_ms     = 300;
+    cfg->radio.home_channel     = 76;
+    cfg->radio.home_data_rate   = RADIO_RATE_1MBPS;
+    cfg->radio.beacon_interval_ms = 1000;
     cfg->sacn_timeout_ms        = 2000;
     cfg->refresh_interval_ms    = 1000;
     cfg->coalesce_ms            = 2;
@@ -156,6 +159,15 @@ static void parse_radio(const cJSON *radio, radio_config_t *r, config_issues_t *
     if (get_num(radio, "poll_only", 0, NODE_MAX_ADDR, &v, w, iss)) r->poll_only       = (uint8_t)v;
     if ((e = get_enum(radio, "data_rate", RATE_NAMES, w, iss)) >= 0)
         r->data_rate = (radio_rate_t)e;   /* RATE_NAMES follows radio_rate_t */
+    if (get_num(radio, "home_channel", 0, 125, &v, w, iss)) r->home_channel = (uint8_t)v;
+    if ((e = get_enum(radio, "home_data_rate", RATE_NAMES, w, iss)) >= 0)
+        r->home_data_rate = (radio_rate_t)e;
+    if (get_num(radio, "beacon_interval_ms", 0, 10000, &v, w, iss)) {
+        r->beacon_interval_ms = (uint32_t)v;
+        if (v > 0 && v < 200) {
+            issue(iss, "%s: 'beacon_interval_ms' below 200 ms (0 = off)", w);
+        }
+    }
     if ((e = get_enum(radio, "pa_level", PA_NAMES, w, iss)) >= 0)
         r->pa_level = (radio_pa_t)e;      /* PA_NAMES follows radio_pa_t */
 }
@@ -456,6 +468,10 @@ void config_print(const app_config_t *cfg)
              rate_str, pa_str[cfg->radio.pa_level & 3],
              cfg->radio.repeat_count, cfg->radio.sync_count, cfg->radio.poll_interval_ms,
              cfg->radio.poll_idle_ms);
+    LOG_INFO("  Radio home: ch=%u rate=%s beacon=%ums", cfg->radio.home_channel,
+             cfg->radio.home_data_rate == RADIO_RATE_250KBPS ? "250kbps" :
+             cfg->radio.home_data_rate == RADIO_RATE_2MBPS   ? "2mbps" : "1mbps",
+             cfg->radio.beacon_interval_ms);
     LOG_INFO("  Network: sacn_timeout=%ums refresh=%ums coalesce=%ums",
              cfg->sacn_timeout_ms, cfg->refresh_interval_ms, cfg->coalesce_ms);
     LOG_INFO("  Universes (%d):", cfg->num_universes);

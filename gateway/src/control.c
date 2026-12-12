@@ -110,6 +110,33 @@ int gw_apply_json(gw_ctx_t *gw, const char *json, int persist,
 
     pthread_mutex_lock(&gw->req_serial);
 
+    /* A channel / data rate change asked by an operator goes on trial: the
+     * nodes follow it, the file keeps the previous configuration until the
+     * change is confirmed (else it is reverted) */
+    pthread_mutex_lock(&gw->mutex);
+    if (gw->trial) {
+        pthread_mutex_unlock(&gw->mutex);
+        pthread_mutex_unlock(&gw->req_serial);
+        free(cfg); free(dup);
+        snprintf(msg, msg_len, "a radio channel change is awaiting confirmation: "
+                 "keep or revert it first");
+        LOG_WARN("Configuration not applied: %s", msg);
+        return -2;
+    }
+    const radio_config_t *cur = &gw->cfg->radio;
+    int trial = persist && !gw->dry_run && cfg->radio.beacon_interval_ms > 0 &&
+                (cfg->radio.channel != cur->channel || cfg->radio.data_rate != cur->data_rate);
+    if (trial) {
+        gw->trial_prev_json    = strdup(gw->cfg_json ? gw->cfg_json : "");
+        gw->trial_from_channel = cur->channel;
+        gw->trial_from_rate    = cur->data_rate;
+        gw->trial_deadline_ns  = gw_now_ns() + (GW_RADIO_TRIAL_S + 1) * 1000000000LL;
+        gw->trial_revert       = 0;
+        gw->trial              = gw->trial_prev_json != NULL;
+        persist                = 0;   /* written on confirmation */
+    }
+    pthread_mutex_unlock(&gw->mutex);
+
     char *old_json = NULL;
     if (persist) {
         pthread_mutex_lock(&gw->mutex);
@@ -130,6 +157,20 @@ int gw_apply_json(gw_ctx_t *gw, const char *json, int persist,
         if (old_json[0] && config_write_file(gw->cfg_path, old_json) != 0)
             LOG_ERROR("Cannot restore %s: %s", gw->cfg_path, strerror(errno));
     }
+    if (trial) {
+        pthread_mutex_lock(&gw->mutex);
+        if (rc != 0) {
+            gw->trial = 0;
+            free(gw->trial_prev_json);
+            gw->trial_prev_json = NULL;
+        } else {
+            gw->trial_deadline_ns = gw_now_ns() + GW_RADIO_TRIAL_S * 1000000000LL;
+            size_t l = strlen(msg);
+            snprintf(msg + l, msg_len - l, " — radio change on trial: keep it within %d s "
+                     "or it is reverted", GW_RADIO_TRIAL_S);
+        }
+        pthread_mutex_unlock(&gw->mutex);
+    }
     pthread_mutex_unlock(&gw->req_serial);
     free(old_json);
 
@@ -137,6 +178,61 @@ int gw_apply_json(gw_ctx_t *gw, const char *json, int persist,
         LOG_INFO("Configuration applied%s: %s", persist ? " and saved" : "", msg);
     else
         LOG_WARN("Configuration not applied: %s", msg);
+    return rc;
+}
+
+int gw_confirm_radio(gw_ctx_t *gw, char *msg, size_t msg_len)
+{
+    pthread_mutex_lock(&gw->req_serial);
+    pthread_mutex_lock(&gw->mutex);
+    if (!gw->trial || gw->trial_revert) {
+        pthread_mutex_unlock(&gw->mutex);
+        pthread_mutex_unlock(&gw->req_serial);
+        snprintf(msg, msg_len, "no radio change awaiting confirmation");
+        return -1;
+    }
+    char *json = strdup(gw->cfg_json ? gw->cfg_json : "");
+    pthread_mutex_unlock(&gw->mutex);
+
+    int rc = 0;
+    if (!json || config_write_file(gw->cfg_path, json) != 0) {
+        snprintf(msg, msg_len, "cannot write %s: %s", gw->cfg_path, strerror(errno));
+        rc = -2;
+    } else {
+        pthread_mutex_lock(&gw->mutex);
+        if (gw->trial) {   /* the deadline may have passed meanwhile */
+            gw->trial = 0;
+            free(gw->trial_prev_json);
+            gw->trial_prev_json = NULL;
+            gw->beacon_now = 1;   /* nodes store the channel right away */
+            pthread_cond_signal(&gw->cond);
+            snprintf(msg, msg_len, "radio change kept and saved");
+        } else {
+            snprintf(msg, msg_len, "too late: the radio change was reverted");
+            rc = -1;
+        }
+        pthread_mutex_unlock(&gw->mutex);
+    }
+    pthread_mutex_unlock(&gw->req_serial);
+    free(json);
+    if (rc == 0) LOG_INFO("Radio: %s", msg);
+    else         LOG_WARN("Radio: confirmation failed: %s", msg);
+    return rc;
+}
+
+int gw_revert_radio(gw_ctx_t *gw, char *msg, size_t msg_len)
+{
+    pthread_mutex_lock(&gw->mutex);
+    int rc = -1;
+    if (gw->trial) {
+        gw->trial_revert = 1;
+        pthread_cond_signal(&gw->cond);
+        snprintf(msg, msg_len, "reverting the radio change");
+        rc = 0;
+    } else {
+        snprintf(msg, msg_len, "no radio change awaiting confirmation");
+    }
+    pthread_mutex_unlock(&gw->mutex);
     return rc;
 }
 
@@ -329,6 +425,19 @@ char *gw_status_json(gw_ctx_t *gw)
     cJSON_AddNumberToObject(radio, "sync_count", c->radio.sync_count);
     cJSON_AddNumberToObject(radio, "poll_interval_ms", c->radio.poll_interval_ms);
     cJSON_AddNumberToObject(radio, "poll_idle_ms", c->radio.poll_idle_ms);
+    cJSON_AddNumberToObject(radio, "home_channel", c->radio.home_channel);
+    cJSON_AddStringToObject(radio, "home_data_rate", RATE[c->radio.home_data_rate % 3]);
+    cJSON_AddNumberToObject(radio, "beacon_interval_ms", c->radio.beacon_interval_ms);
+    if (gw->trial) {
+        cJSON *t = cJSON_AddObjectToObject(radio, "trial");
+        int64_t left = gw->trial_deadline_ns - now;
+        cJSON_AddNumberToObject(t, "remaining_ms", (double)(left > 0 ? left / 1000000LL : 0));
+        cJSON_AddNumberToObject(t, "from_channel", gw->trial_from_channel);
+        cJSON_AddStringToObject(t, "from_data_rate", RATE[gw->trial_from_rate % 3]);
+        cJSON_AddBoolToObject(t, "reverting", gw->trial_revert);
+    } else {
+        cJSON_AddNullToObject(radio, "trial");
+    }
     cJSON_AddNumberToObject(root, "num_nodes", c->num_nodes);
     {
         override_t ov = gw->ov;
@@ -365,6 +474,7 @@ char *gw_status_json(gw_ctx_t *gw)
     cJSON_AddNumberToObject(cnt, "radio_tx_failed",  (double)g_stats.radio_tx_failed);
     cJSON_AddNumberToObject(cnt, "radio_refresh",    (double)g_stats.radio_refresh_total);
     cJSON_AddNumberToObject(cnt, "radio_sync",       (double)g_stats.radio_sync_total);
+    cJSON_AddNumberToObject(cnt, "radio_beacons",    (double)g_stats.radio_beacons);
     cJSON_AddNumberToObject(cnt, "bursts",           (double)g_stats.bursts_total);
     cJSON_AddNumberToObject(cnt, "burst_packets",    (double)g_stats.burst_pkts_total);
     cJSON_AddNumberToObject(cnt, "burst_time_us",    (double)(g_stats.burst_ns_total / 1000));

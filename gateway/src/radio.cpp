@@ -158,26 +158,35 @@ static bool wait_tx_fifo(bool until_empty)
  * RF settings (channel, data rate, PA, repeats), shared by init/reconfigure
  * --------------------------------------------------------------------- */
 
+static void set_rate(radio_rate_t rate)
+{
+    switch (rate) {
+    case RADIO_RATE_250KBPS: g_radio->setDataRate(RF24_250KBPS); break;
+    case RADIO_RATE_2MBPS:   g_radio->setDataRate(RF24_2MBPS);   break;
+    default:
+    case RADIO_RATE_1MBPS:   g_radio->setDataRate(RF24_1MBPS);   break;
+    }
+}
+
+/* Packets per TX stretch so that one stretch stays under ~4 ms
+ * (on-air time ~1.29 ms / 325 us / 165 us at 250k / 1M / 2M) */
+static int stream_max(radio_rate_t rate)
+{
+    return rate == RADIO_RATE_250KBPS ? 3 : rate == RADIO_RATE_2MBPS ? 24 : 12;
+}
+
 static void apply_rf(const radio_config_t *cfg)
 {
     g_repeats = (cfg->repeat_count >= 0) ? cfg->repeat_count : 0;
 
     g_radio->setChannel(cfg->channel);
 
-    switch (cfg->data_rate) {
-    case RADIO_RATE_250KBPS: g_radio->setDataRate(RF24_250KBPS); break;
-    case RADIO_RATE_2MBPS:   g_radio->setDataRate(RF24_2MBPS);   break;
-    default:
-    case RADIO_RATE_1MBPS:   g_radio->setDataRate(RF24_1MBPS);   break;
-    }
+    set_rate(cfg->data_rate);
 
     static const rf24_pa_dbm_e pa_map[] = {
         RF24_PA_MIN, RF24_PA_LOW, RF24_PA_HIGH, RF24_PA_MAX
     };
-    /* Packets per TX stretch so that one stretch stays under ~4 ms
-     * (on-air time ~1.29 ms / 325 us / 165 us at 250k / 1M / 2M) */
-    g_stream_max = (cfg->data_rate == RADIO_RATE_250KBPS) ? 3 :
-                   (cfg->data_rate == RADIO_RATE_2MBPS)   ? 24 : 12;
+    g_stream_max = stream_max(cfg->data_rate);
 
     g_radio->setPALevel(pa_map[cfg->pa_level <= RADIO_PA_MAX ? cfg->pa_level : RADIO_PA_MAX]);
 }
@@ -427,6 +436,27 @@ int radio_poll(const void *poll_pkt, uint8_t len, uint32_t window_us,
     g_radio->whatHappened(tx_ok, tx_fail, rx_ready);
     if (g_irq_fd >= 0) irq_drain_events();
     return got;
+}
+
+int radio_send_on(uint8_t channel, radio_rate_t rate, const void *pkt, uint8_t len,
+                  int copies)
+{
+    if (!g_radio) return -1;
+    const uint8_t         cur_ch   = g_radio->getChannel();
+    const rf24_datarate_e cur_rate = g_radio->getDataRate();
+    const int             cur_max  = g_stream_max;
+
+    g_radio->ce(LOW);                    /* standby: RF registers may change */
+    g_radio->setChannel(channel);
+    set_rate(rate);
+    g_stream_max = stream_max(rate);
+    int rc = radio_send_burst(NULL, 0, len, pkt, copies);
+
+    g_radio->ce(LOW);
+    g_radio->setChannel(cur_ch);
+    g_radio->setDataRate(cur_rate);
+    g_stream_max = cur_max;
+    return rc;
 }
 
 void radio_close(void)

@@ -196,34 +196,61 @@ static int same_mapping(const node_state_t *a, const node_state_t *b)
            a->num_leds == b->num_leds;
 }
 
-/*
- * Apply gw->req_cfg: radio first (the only step that can fail), then swap
- * the configuration under the lock, then update the sACN receivers outside
- * it (destroying a receiver waits for its callbacks, which take the lock).
- */
-static void apply_pending_config(gw_ctx_t *gw)
-{
-    pthread_mutex_lock(&gw->mutex);
-    app_config_t *ncfg  = gw->req_cfg;
-    char         *njson = gw->req_json;
-    gw->req_cfg  = NULL;
-    gw->req_json = NULL;
-    pthread_mutex_unlock(&gw->mutex);
-    if (!ncfg) return;
+/* Announced channel switch: SWITCH_COPIES copies, SWITCH_STEP_MS apart,
+ * each giving the time left; nodes and gateway change together */
+#define SWITCH_COPIES   6
+#define SWITCH_STEP_MS  50
 
+static void sleep_ms(int ms)
+{
+    struct timespec ts = { .tv_sec = ms / 1000, .tv_nsec = (long)(ms % 1000) * 1000000L };
+    nanosleep(&ts, NULL);
+}
+
+static int radio_moves(const radio_config_t *a, const radio_config_t *b)
+{
+    return a->channel != b->channel || a->data_rate != b->data_rate;
+}
+
+static void announce_switch(const radio_config_t *from, const radio_config_t *to)
+{
+    node_packet_v1_t p;
+    LOG_INFO("Radio: nodes told to move from channel %u to %u (in %d ms)",
+             from->channel, to->channel, SWITCH_COPIES * SWITCH_STEP_MS);
+    for (int k = SWITCH_COPIES; k >= 1; k--) {
+        node_build_chan_packet(&p, NODE_CHAN_SWITCH, to->channel, (uint8_t)to->data_rate,
+                               0, (uint16_t)(k * SWITCH_STEP_MS));
+        radio_send(&p, sizeof(p));
+        sleep_ms(SWITCH_STEP_MS);
+    }
+    sleep_ms(5);   /* the nodes are listening on the new channel first */
+}
+
+/*
+ * Apply a configuration: radio first (the only step that can fail), then
+ * swap the configuration under the lock, then update the sACN receivers
+ * outside it (destroying a receiver waits for its callbacks, which take the
+ * lock). Takes ncfg and njson. Returns 0 or -2 (radio failure).
+ */
+static int apply_config(gw_ctx_t *gw, app_config_t *ncfg, char *njson,
+                        char *msg, size_t msg_len)
+{
     app_config_t *ocfg = gw->cfg;   /* only this thread swaps gw->cfg */
     int  result = 0;
-    char msg[256];
-    snprintf(msg, sizeof(msg), "%d node(s), %d universe(s)",
+    snprintf(msg, msg_len, "%d node(s), %d universe(s)",
              ncfg->num_nodes, ncfg->num_universes);
+    const int moved = radio_moves(&ocfg->radio, &ncfg->radio);
 
     if (!gw->dry_run && memcmp(&ocfg->radio, &ncfg->radio, sizeof(ncfg->radio)) != 0) {
+        /* Nodes follow a channel change when the beacon is on (firmware >= 2.7) */
+        if (moved && ocfg->radio.beacon_interval_ms && ncfg->radio.beacon_interval_ms)
+            announce_switch(&ocfg->radio, &ncfg->radio);
         if (radio_reconfigure(&ocfg->radio, &ncfg->radio) != 0) {
             LOG_ERROR("New radio settings failed — restoring the previous ones");
             if (radio_reconfigure(NULL, &ocfg->radio) != 0)
                 LOG_ERROR("Radio restore failed: no transmission until the next "
                           "successful configuration or restart");
-            snprintf(msg, sizeof(msg), "radio initialization failed with the new settings "
+            snprintf(msg, msg_len, "radio initialization failed with the new settings "
                      "(previous configuration kept)");
             result = -2;
         }
@@ -240,8 +267,8 @@ static void apply_pending_config(gw_ctx_t *gw)
                 if (o->address != n->address) continue;
                 n->frame_id   = o->frame_id;   /* keeps the node's frame filter in step */
                 n->last_tx_ns = o->last_tx_ns;
-                if (!n->no_poll)
-                    n->uplink = o->uplink;     /* same physical node */
+                if (!n->no_poll && !moved)
+                    n->uplink = o->uplink;     /* same node; presence redone on a new channel */
                 if (same_mapping(o, n)) {
                     memcpy(n->rgb, o->rgb, sizeof(n->rgb));
                     memcpy(n->sent_rgb, o->sent_rgb, sizeof(n->sent_rgb));
@@ -297,6 +324,50 @@ static void apply_pending_config(gw_ctx_t *gw)
         free(ncfg);
         free(njson);
     }
+    return result;
+}
+
+/* Radio change not confirmed in time (or revert asked): back to the saved
+ * configuration, which the file still holds */
+static void revert_trial(gw_ctx_t *gw, char *json)
+{
+    if (!json) return;
+    config_issues_t iss;
+    app_config_t   *cfg = (app_config_t *)malloc(sizeof(*cfg));
+    if (!cfg || config_parse(json, cfg, &iss) != 0) {
+        LOG_ERROR("Radio: cannot parse the configuration to revert to");
+        free(cfg);
+        free(json);
+        return;
+    }
+    gw_apply_overrides(gw, cfg);
+    char msg[256];
+    LOG_WARN("Radio: change not confirmed — back to channel %u", cfg->radio.channel);
+    if (apply_config(gw, cfg, json, msg, sizeof(msg)) != 0)
+        LOG_ERROR("Radio: revert failed: %s", msg);
+}
+
+/* Poll period: faster while a radio change is on trial (presence check) */
+static int64_t poll_ivl_ns(const app_config_t *cfg, int trial)
+{
+    uint32_t ms = cfg->radio.poll_interval_ms;
+    if (trial && ms > 100) ms = 100;
+    return (int64_t)ms * 1000000LL;
+}
+
+/* Apply gw->req_cfg (D-Bus / SIGHUP request) and report to the requester */
+static void apply_pending_config(gw_ctx_t *gw)
+{
+    pthread_mutex_lock(&gw->mutex);
+    app_config_t *ncfg  = gw->req_cfg;
+    char         *njson = gw->req_json;
+    gw->req_cfg  = NULL;
+    gw->req_json = NULL;
+    pthread_mutex_unlock(&gw->mutex);
+    if (!ncfg) return;
+
+    char msg[256];
+    int  result = apply_config(gw, ncfg, njson, msg, sizeof(msg));
 
     pthread_mutex_lock(&gw->mutex);
     gw->req_result = result;
@@ -560,6 +631,7 @@ int main(int argc, char *argv[])
     int              poll_idx     = 0;   /* round robin over the nodes */
     uint8_t          poll_token   = 0;
     int64_t          last_change_ns = 0;   /* last DMX change / override / off sent */
+    int64_t          last_beacon_ns = 0;
 
     while (g_running) {
 
@@ -584,6 +656,17 @@ int main(int argc, char *argv[])
             continue;
         }
 
+        /* Radio change on trial: deadline passed or revert asked */
+        if (gw.trial && (gw.trial_revert || now_ns() >= gw.trial_deadline_ns)) {
+            char *json = gw.trial_prev_json;
+            gw.trial_prev_json = NULL;
+            gw.trial           = 0;
+            gw.trial_revert    = 0;
+            pthread_mutex_unlock(&gw.mutex);
+            revert_trial(&gw, json);
+            continue;
+        }
+
         /* Settings of the active configuration (only this thread swaps it) */
         app_config_t *cfg = gw.cfg;
         const int64_t refresh_ns  = (int64_t)cfg->refresh_interval_ms * 1000000LL;
@@ -603,13 +686,22 @@ int main(int argc, char *argv[])
             if (sync_count && last_sync_ns + SYNC_KEEPALIVE_NS < deadline)
                 deadline = last_sync_ns + SYNC_KEEPALIVE_NS;
             if (sync_count && cfg->radio.poll_interval_ms && cfg->num_polled) {
-                int64_t next_poll = last_poll_ns + (int64_t)cfg->radio.poll_interval_ms * 1000000LL;
-                int64_t idle_end  = last_change_ns + (int64_t)cfg->radio.poll_idle_ms * 1000000LL;
+                int64_t next_poll = last_poll_ns + poll_ivl_ns(cfg, gw.trial);
+                int64_t idle_end  = gw.trial ? 0 :
+                                    last_change_ns + (int64_t)cfg->radio.poll_idle_ms * 1000000LL;
                 if (idle_end > next_poll)
                     next_poll = idle_end;
                 if (next_poll < deadline)
                     deadline = next_poll;
             }
+            if (cfg->radio.beacon_interval_ms && !dry_run) {
+                int64_t next_beacon = gw.beacon_now ? now :
+                    last_beacon_ns + (int64_t)cfg->radio.beacon_interval_ms * 1000000LL;
+                if (next_beacon < deadline)
+                    deadline = next_beacon;
+            }
+            if (gw.trial && gw.trial_deadline_ns < deadline)
+                deadline = gw.trial_deadline_ns;
             if (override_update(&gw.ov, now)) {
                 if (override_animated(&gw.ov) && now + OVERRIDE_FRAME_NS < deadline)
                     deadline = now + OVERRIDE_FRAME_NS;
@@ -648,10 +740,14 @@ int main(int argc, char *argv[])
             pthread_mutex_unlock(&gw.mutex);
             break;
         }
-        if ((gw.req_state == REQ_WAITING && gw.req_cfg) || gw.scan_state == REQ_WAITING) {
+        if ((gw.req_state == REQ_WAITING && gw.req_cfg) || gw.scan_state == REQ_WAITING ||
+            (gw.trial && (gw.trial_revert || now_ns() >= gw.trial_deadline_ns))) {
             pthread_mutex_unlock(&gw.mutex);
-            continue;   /* configuration change / scan first */
+            continue;   /* configuration change / scan / revert first */
         }
+        const int trial       = gw.trial;
+        const int beacon_now  = gw.beacon_now;
+        gw.beacon_now = 0;
 
         /* Snapshot what has to be sent: blackouts, changes, due refreshes */
         gw.pending = 0;
@@ -724,9 +820,9 @@ int main(int argc, char *argv[])
             last_change_ns = now;
         int want_poll = sync_count && !dry_run && cfg->radio.poll_interval_ms &&
                         cfg->num_polled > 0 &&
-                        now - last_poll_ns >= (int64_t)cfg->radio.poll_interval_ms * 1000000LL &&
-                        (changes == 0 || cfg->radio.poll_idle_ms == 0) &&
-                        now - last_change_ns >= (int64_t)cfg->radio.poll_idle_ms * 1000000LL;
+                        now - last_poll_ns >= poll_ivl_ns(cfg, trial) &&
+                        (trial || ((changes == 0 || cfg->radio.poll_idle_ms == 0) &&
+                                   now - last_change_ns >= (int64_t)cfg->radio.poll_idle_ms * 1000000LL));
         int with_sync = sync_count &&
                         (tx_count > 0 || want_poll || now - last_sync_ns >= SYNC_KEEPALIVE_NS);
         if (with_sync)
@@ -768,6 +864,26 @@ int main(int argc, char *argv[])
             }
             if (with_sync)
                 last_sync_ns = now_ns();
+        }
+
+        /* Channel beacon: the working channel, on it and on the home channel
+         * (lost nodes look there). Not while DMX changes flow, unless it is
+         * long overdue. */
+        const int64_t beacon_ns = (int64_t)cfg->radio.beacon_interval_ms * 1000000LL;
+        if (!dry_run && beacon_ns &&
+            (beacon_now || (now - last_beacon_ns >= beacon_ns &&
+                            (changes == 0 || now - last_beacon_ns >= 3 * beacon_ns)))) {
+            node_packet_v1_t bc;
+            node_build_chan_packet(&bc, NODE_CHAN_BEACON, cfg->radio.channel,
+                                   (uint8_t)cfg->radio.data_rate,
+                                   trial ? 0 : NODE_CHAN_CONFIRMED, 0);
+            radio_send(&bc, sizeof(bc));
+            if (cfg->radio.home_channel != cfg->radio.channel ||
+                cfg->radio.home_data_rate != cfg->radio.data_rate)
+                radio_send_on(cfg->radio.home_channel, cfg->radio.home_data_rate,
+                              &bc, sizeof(bc), 2);
+            last_beacon_ns = now_ns();
+            g_stats.radio_beacons++;
         }
         now = now_ns();
 

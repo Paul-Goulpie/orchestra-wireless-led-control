@@ -114,6 +114,21 @@ void node_build_off_packet(node_state_t *node, node_packet_v1_t *pkt);
 
 /* Build a display sync packet with sequence number `seq`; `poll_addr`
  * (0 = none) is asked to reply with `token`. */
+/*
+ * Channel announcements (firmware >= 2.7), broadcast like SYNC:
+ *   [ 0xFF | seq | 'C' 'H' 'A' 'N' | type | ch | rate | flags | delay(2) | check | 0... ]
+ * 'S' switch: every node moves to ch/rate in `delay_ms`.
+ * 'B' beacon: the working channel, every second on it and on the home
+ *     channel (where lost nodes look); NODE_CHAN_CONFIRMED: nodes store it.
+ */
+#define NODE_CHAN_MAGIC     "CHAN"
+#define NODE_CHAN_SWITCH    'S'
+#define NODE_CHAN_BEACON    'B'
+#define NODE_CHAN_CONFIRMED 0x01
+
+void node_build_chan_packet(node_packet_v1_t *pkt, char type, uint8_t channel,
+                            uint8_t rate, uint8_t flags, uint16_t delay_ms);
+
 void node_build_sync_packet(uint8_t seq, node_packet_v1_t *pkt,
                             uint8_t poll_addr, uint8_t token);
 

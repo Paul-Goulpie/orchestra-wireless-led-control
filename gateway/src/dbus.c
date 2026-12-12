@@ -140,6 +140,22 @@ static int m_reload(sd_bus_message *m, void *ud, sd_bus_error *e)
     return reply_result(m, rc == 0, &iss, msg);
 }
 
+static int m_confirm_radio(sd_bus_message *m, void *ud, sd_bus_error *e)
+{
+    (void)e;
+    char msg[256];
+    int rc = gw_confirm_radio((gw_ctx_t *)ud, msg, sizeof(msg));
+    return sd_bus_reply_method_return(m, "bs", rc == 0, msg);
+}
+
+static int m_revert_radio(sd_bus_message *m, void *ud, sd_bus_error *e)
+{
+    (void)e;
+    char msg[256];
+    int rc = gw_revert_radio((gw_ctx_t *)ud, msg, sizeof(msg));
+    return sd_bus_reply_method_return(m, "bs", rc == 0, msg);
+}
+
 static int m_identify(sd_bus_message *m, void *ud, sd_bus_error *e)
 {
     uint8_t  addr;
@@ -227,6 +243,10 @@ static const sd_bus_vtable g_vtable[] = {
     SD_BUS_METHOD_WITH_ARGS("Reload", SD_BUS_NO_ARGS,
                             SD_BUS_RESULT("b", applied, "as", messages),
                             m_reload, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD_WITH_ARGS("ConfirmRadio", SD_BUS_NO_ARGS, SD_BUS_RESULT("b", ok, "s", message),
+                            m_confirm_radio, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD_WITH_ARGS("RevertRadio", SD_BUS_NO_ARGS, SD_BUS_RESULT("b", ok, "s", message),
+                            m_revert_radio, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD_WITH_ARGS("Identify", SD_BUS_ARGS("y", address, "u", seconds), SD_BUS_NO_RESULT,
                             m_identify, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD_WITH_ARGS("SetBlackout", SD_BUS_ARGS("b", on), SD_BUS_NO_RESULT,

@@ -71,6 +71,7 @@ void stats_print(void)
     LOG_INFO("  Radio TX bursts KO : %" PRIu64, g_stats.radio_tx_failed);
     LOG_INFO("  Radio refresh sent : %" PRIu64, g_stats.radio_refresh_total);
     LOG_INFO("  Radio SYNC sent    : %" PRIu64, g_stats.radio_sync_total);
+    LOG_INFO("  Channel beacons    : %" PRIu64, g_stats.radio_beacons);
 
     /* Timing since the previous print */
     if (g_stats.burst_count && g_stats.burst_pkts) {

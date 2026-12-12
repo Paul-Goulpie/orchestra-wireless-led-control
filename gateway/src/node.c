@@ -75,6 +75,24 @@ void node_build_sync_packet(uint8_t seq, node_packet_v1_t *pkt,
     pkt->rgb[NODE_SYNC_POLL_TOKEN] = token;
 }
 
+void node_build_chan_packet(node_packet_v1_t *pkt, char type, uint8_t channel,
+                            uint8_t rate, uint8_t flags, uint16_t delay_ms)
+{
+    memset(pkt, 0, sizeof(*pkt));
+    pkt->dst_addr = NODE_SYNC_ADDR;
+    memcpy(pkt->rgb, NODE_CHAN_MAGIC, 4);
+    uint8_t *p = pkt->rgb;
+    p[4] = (uint8_t)type;
+    p[5] = channel;
+    p[6] = rate;
+    p[7] = flags;
+    p[8] = (uint8_t)(delay_ms & 0xFF);
+    p[9] = (uint8_t)(delay_ms >> 8);
+    uint8_t sum = 0;
+    for (int i = 4; i < 10; i++) sum += p[i];
+    p[10] = (uint8_t)~sum;
+}
+
 void node_uplink_reply(node_state_t *node, const node_reply_v1_t *r,
                        uint32_t rtt_us, int64_t now_ns)
 {

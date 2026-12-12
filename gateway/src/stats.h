@@ -18,6 +18,7 @@ typedef struct {
     uint64_t radio_tx_failed;     /* failed TX bursts */
     uint64_t radio_refresh_total; /* refresh packets sent */
     uint64_t radio_sync_total;    /* display SYNC sent (bursts + keepalives) */
+    uint64_t radio_beacons;       /* channel beacons sent */
 
     /* Timing, reset at each stats_print() (main thread only) */
     uint64_t burst_count;         /* TX bursts (one per main loop wake-up) */
