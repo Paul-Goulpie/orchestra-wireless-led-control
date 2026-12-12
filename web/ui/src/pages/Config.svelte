@@ -345,10 +345,10 @@
               <button class="btn-ghost !px-2 !py-0.5 text-[11px]" onclick={() => (scanOpen = true)} disabled={live.locked}><Icon name="radio" class="size-3" />Scan</button></span>
           </div>
           <div class="flex items-center gap-3">
-            <input id="ch" type="range" min="0" max="125" class="w-full accent-violet-400" bind:value={model.radio.channel} />
-            <input type="number" min="0" max="125" class="input w-20" bind:value={model.radio.channel} />
+            <input id="ch" type="range" min="0" max="83" class="w-full accent-violet-400" bind:value={model.radio.channel} />
+            <input type="number" min="0" max="83" class="input w-20" bind:value={model.radio.channel} />
           </div>
-          <p class="mt-1 text-[11px] text-slate-500">Nodes with firmware ≥ 2.7 follow a change (beacon on); older ones only listen on the channel they were flashed with. Keep it within 0–83: above is outside the 2.4 GHz ISM band.</p>
+          <p class="mt-1 text-[11px] text-slate-500">Nodes with firmware ≥ 2.7 follow a change (beacon on); older ones only listen on the channel they were flashed with. Limited to 0–83, the 2.4 GHz ISM band (0–82 at 2 Mbps, which is 2 MHz wide).</p>
         </div>
         <div class="flex flex-wrap gap-6">
           <div>
@@ -385,7 +385,7 @@
         </button>
         {#if homeOpen}
           <div class="grid grid-cols-2 gap-4">
-            <div><label class="label" for="hch">Home channel</label><input id="hch" type="number" min="0" max="125" class="input" bind:value={model.radio.home_channel} placeholder="76" /></div>
+            <div><label class="label" for="hch">Home channel</label><input id="hch" type="number" min="0" max="83" class="input" bind:value={model.radio.home_channel} placeholder="76" /></div>
             <div>
               <span class="label">Home data rate</span>
               <div class="seg">{#each RATES as v}<button class:on={(model.radio.home_data_rate ?? '1mbps') === v} onclick={() => (model.radio.home_data_rate = v)}>{v}</button>{/each}</div>

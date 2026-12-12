@@ -411,14 +411,14 @@ static void print_help(const char *prog)
         "Examples:\n"
         "  %s -v -f /tmp/myconf.json\n"
         "  %s --dry-run -v            # validate sACN reception without radio\n"
-        "  %s --channel 100 --repeat-count 2\n",
+        "  %s --channel 40 --repeat-count 2\n",
         prog,
         "-h, --help",            "Show this help and exit",
         "-V, --version",         "Show version and exit",
         "-v, --verbose",         "Enable debug output",
         "-n, --dry-run",         "Disable radio — log TX instead (sACN validation)",
         "-f, --config FILE",     "Configuration file",
-        "-c, --channel N",       "RF channel override (0-125)",
+        "-c, --channel N",       "RF channel override (0-83, ISM band)",
         "-R, --data-rate RATE",  "RF data rate override",
         "-r, --repeat-count N",  "Extra TX repetitions per packet",
         "-t, --sacn-timeout MS", "sACN source-loss timeout in ms",

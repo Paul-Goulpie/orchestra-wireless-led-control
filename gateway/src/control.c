@@ -33,7 +33,7 @@ int64_t gw_now_ns(void)
 
 void gw_apply_overrides(const gw_ctx_t *gw, app_config_t *cfg)
 {
-    if (gw->ov_channel >= 0 && gw->ov_channel <= 125) cfg->radio.channel      = (uint8_t)gw->ov_channel;
+    if (gw->ov_channel >= 0 && gw->ov_channel <= RADIO_CHANNEL_MAX) cfg->radio.channel      = (uint8_t)gw->ov_channel;
     if (gw->ov_repeat  >= 0)                          cfg->radio.repeat_count = gw->ov_repeat;
     if (gw->ov_timeout >= 0)                          cfg->sacn_timeout_ms    = (uint32_t)gw->ov_timeout;
     if (gw->ov_rate) {

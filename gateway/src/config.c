@@ -150,7 +150,7 @@ static void parse_radio(const cJSON *radio, radio_config_t *r, config_issues_t *
     if (get_num(radio, "spi_speed_hz", 100000, 50000000, &v, w, iss)) r->spi_speed_hz = (uint32_t)v;
     if (get_num(radio, "ce_pin",       0, 255,  &v, w, iss)) r->ce_pin       = (uint8_t)v;
     if (get_num(radio, "irq_pin",     -1, 1023, &v, w, iss)) r->irq_pin      = (int)v;
-    if (get_num(radio, "channel",      0, 125,  &v, w, iss)) r->channel      = (uint8_t)v;
+    if (get_num(radio, "channel",      0, RADIO_CHANNEL_MAX,  &v, w, iss)) r->channel      = (uint8_t)v;
     if (get_num(radio, "repeat_count", 0, 5,    &v, w, iss)) r->repeat_count = (int)v;
     if (get_num(radio, "sync_count",   0, 10,   &v, w, iss)) r->sync_count   = (int)v;
     if (get_num(radio, "poll_interval_ms", 0, 60000, &v, w, iss)) r->poll_interval_ms = (uint32_t)v;
@@ -159,7 +159,7 @@ static void parse_radio(const cJSON *radio, radio_config_t *r, config_issues_t *
     if (get_num(radio, "poll_only", 0, NODE_MAX_ADDR, &v, w, iss)) r->poll_only       = (uint8_t)v;
     if ((e = get_enum(radio, "data_rate", RATE_NAMES, w, iss)) >= 0)
         r->data_rate = (radio_rate_t)e;   /* RATE_NAMES follows radio_rate_t */
-    if (get_num(radio, "home_channel", 0, 125, &v, w, iss)) r->home_channel = (uint8_t)v;
+    if (get_num(radio, "home_channel", 0, RADIO_CHANNEL_MAX, &v, w, iss)) r->home_channel = (uint8_t)v;
     if ((e = get_enum(radio, "home_data_rate", RATE_NAMES, w, iss)) >= 0)
         r->home_data_rate = (radio_rate_t)e;
     if (get_num(radio, "beacon_interval_ms", 0, 10000, &v, w, iss)) {
@@ -170,6 +170,18 @@ static void parse_radio(const cJSON *radio, radio_config_t *r, config_issues_t *
     }
     if ((e = get_enum(radio, "pa_level", PA_NAMES, w, iss)) >= 0)
         r->pa_level = (radio_pa_t)e;      /* PA_NAMES follows radio_pa_t */
+
+    /* 2 Mbps is 2 MHz wide: the top channel would spill past 2483.5 MHz */
+    if (r->data_rate == RADIO_RATE_2MBPS && r->channel >= RADIO_CHANNEL_MAX) {
+        issue(iss, "%s: channel %u at 2mbps leaves the ISM band — using %u",
+              w, r->channel, RADIO_CHANNEL_MAX - 1);
+        r->channel = RADIO_CHANNEL_MAX - 1;
+    }
+    if (r->home_data_rate == RADIO_RATE_2MBPS && r->home_channel >= RADIO_CHANNEL_MAX) {
+        issue(iss, "%s: home_channel %u at 2mbps leaves the ISM band — using %u",
+              w, r->home_channel, RADIO_CHANNEL_MAX - 1);
+        r->home_channel = RADIO_CHANNEL_MAX - 1;
+    }
 }
 
 static void parse_network(const cJSON *net, app_config_t *cfg, config_issues_t *iss)

@@ -12,6 +12,11 @@ typedef enum {
     RADIO_PA_MAX
 } radio_pa_t;
 
+/* Highest legal RF channel: 2400 + 83 = 2483 MHz, the top of the 2.4 GHz ISM
+ * band (2400-2483.5 MHz, EU and US). At 2 Mbps the signal is 2 MHz wide, so
+ * the top channel is RADIO_CHANNEL_MAX - 1. */
+#define RADIO_CHANNEL_MAX 83
+
 /* Data rates supported by NRF24L01+ */
 typedef enum {
     RADIO_RATE_250KBPS = 0,
@@ -24,7 +29,7 @@ typedef struct {
     uint32_t     spi_speed_hz;   /* SPI clock speed, e.g. 10000000 */
     uint8_t      ce_pin;         /* CE line offset on the GPIO chip (BCM number on RPi) */
     int          irq_pin;        /* IRQ line offset on the GPIO chip (-1 = disabled, blocking TX) */
-    uint8_t      channel;        /* RF channel 0-125 */
+    uint8_t      channel;        /* RF channel 0-RADIO_CHANNEL_MAX */
     radio_rate_t data_rate;
     radio_pa_t   pa_level;
     int          repeat_count;   /* extra TX repetitions (0 = send once total) */
