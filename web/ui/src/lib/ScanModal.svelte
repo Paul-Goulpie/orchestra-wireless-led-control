@@ -40,8 +40,7 @@
     }
     return bestCh;
   });
-  // changing channel means reflashing every node: keep the current one when
-  // it is about as quiet as the best
+  // keep the current channel when it is about as quiet as the best
   let keepCurrent = $derived(sweeps && current !== null && current <= ISM_MAX && best !== null &&
                              Math.max(...pct.slice(Math.max(0, current - 2), current + 3)) < 5);
 
@@ -141,8 +140,8 @@
       </div>
     {/if}
     <p class="mt-3 text-[11px] text-slate-500">
-      A scan sees what is on air now: run it in the venue, with the Wi-Fi and phones in use. The nodes must be
-      reflashed for another channel.
+      A scan sees what is on air now: run it in the venue, with the Wi-Fi and phones in use. Nodes with
+      firmware ≥ 2.7 follow a channel change; the Survey measures how well each channel actually reaches them.
     </p>
 
     <div class="mt-5 flex justify-end gap-2">

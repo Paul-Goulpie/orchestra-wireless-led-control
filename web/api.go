@@ -51,6 +51,9 @@ func NewServer(gw GatewayClient, logs LogSource, auth *Auth, hub *Hub, set *Sett
 	// Allowed in show mode: a trial started before locking must be settled
 	s.mux.HandleFunc("/api/radio/confirm", s.authed(s.post(s.handleRadioTrial(true))))
 	s.mux.HandleFunc("/api/radio/revert", s.authed(s.post(s.handleRadioTrial(false))))
+	s.mux.HandleFunc("/api/radio/survey", s.authed(s.handleSurvey))
+	s.mux.HandleFunc("/api/radio/survey/start", s.authed(s.post(s.unlocked(s.handleSurveyStart))))
+	s.mux.HandleFunc("/api/radio/survey/cancel", s.authed(s.post(s.handleSurveyCancel)))
 	s.mux.HandleFunc("/api/status", s.authed(s.handleStatus))
 	s.mux.HandleFunc("/api/nodes", s.authed(s.handleNodes))
 	s.mux.HandleFunc("/api/config", s.authed(s.handleConfig))
@@ -542,6 +545,52 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"sweeps": sweeps, "hits": hits})
+}
+
+// ---- radio survey -----------------------------------------------------------
+
+func (s *Server) handleSurvey(w http.ResponseWriter, r *http.Request) {
+	doc, err := s.gw.GetSurvey()
+	if err != nil {
+		gatewayError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Write(doc)
+}
+
+func (s *Server) handleSurveyStart(w http.ResponseWriter, r *http.Request) {
+	var params json.RawMessage
+	if decode(r, &params) != nil {
+		writeError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	ok, msg, err := s.gw.StartSurvey(string(params))
+	if err != nil {
+		gatewayError(w, err)
+		return
+	}
+	log.Printf("radio survey start from %s: %v (%s)", clientIP(r), ok, msg)
+	if !ok {
+		writeError(w, http.StatusConflict, msg)
+		return
+	}
+	s.hist.Note("web · " + clientIP(r) + " · radio survey")
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "message": msg})
+}
+
+func (s *Server) handleSurveyCancel(w http.ResponseWriter, r *http.Request) {
+	ok, err := s.gw.CancelSurvey()
+	if err != nil {
+		gatewayError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, http.StatusConflict, "no radio survey running")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // ---- logs -------------------------------------------------------------------

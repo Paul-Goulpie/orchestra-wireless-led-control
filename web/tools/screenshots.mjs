@@ -64,6 +64,14 @@ try {
   await js("document.querySelectorAll('svg rect')[34]?.dispatchEvent(new MouseEvent('mouseenter'))");
   await sleep(400); await shot('scan');
 
+  // Radio survey: matrix channel x rate x PA level, recommendation
+  await size(1440, 1180); await go('/#/config', 3000);
+  console.log('survey', await click('Survey')); await sleep(800);
+  console.log('start', await click('Start survey'));
+  for (let i = 0; i < 60 && !(await js("document.body.innerText.includes('Recommended:')")); i++) await sleep(500);
+  await js("document.querySelectorAll('tr[data-rec=\"1\"] div[role=presentation]')[2]?.dispatchEvent(new MouseEvent('mouseenter'))");
+  await sleep(400); await shot('survey'); await size(1440, 900);
+
   // Radio channel change on trial: banner with presence and countdown
   console.log('trial', await js(`fetch('/api/config').then(r=>r.json()).then(c=>{const j=JSON.parse(c.text); j.radio.channel=40;
     return fetch('/api/config/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:JSON.stringify(j,null,2)})})}).then(r=>r.json()).then(r=>r.messages.join(' '))`));

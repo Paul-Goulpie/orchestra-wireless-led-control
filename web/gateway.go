@@ -33,6 +33,9 @@ type GatewayClient interface {
 	ScanChannels(durationMs uint32) (uint32, []uint16, error)
 	ConfirmRadio() (bool, string, error)
 	RevertRadio() (bool, string, error)
+	StartSurvey(params string) (bool, string, error)
+	GetSurvey() (json.RawMessage, error)
+	CancelSurvey() (bool, error)
 	ConfigChanges() <-chan uint32
 }
 
@@ -165,6 +168,27 @@ func (g *Gateway) ConfirmRadio() (ok bool, msg string, err error) {
 // RevertRadio goes back to the previous channel now.
 func (g *Gateway) RevertRadio() (ok bool, msg string, err error) {
 	err = g.call(5*time.Second, "RevertRadio", nil, &ok, &msg)
+	return
+}
+
+// StartSurvey starts a radio survey (gateway >= 1.13); params is JSON.
+func (g *Gateway) StartSurvey(params string) (ok bool, msg string, err error) {
+	err = g.call(5*time.Second, "StartSurvey", []interface{}{params}, &ok, &msg)
+	return
+}
+
+// GetSurvey returns the progress / last result of the radio survey.
+func (g *Gateway) GetSurvey() (json.RawMessage, error) {
+	var s string
+	if err := g.call(5*time.Second, "GetSurvey", nil, &s); err != nil {
+		return nil, err
+	}
+	return json.RawMessage(s), nil
+}
+
+// CancelSurvey stops the running survey after the current point.
+func (g *Gateway) CancelSurvey() (ok bool, err error) {
+	err = g.call(5*time.Second, "CancelSurvey", nil, &ok)
 	return
 }
 

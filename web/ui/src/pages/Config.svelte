@@ -6,9 +6,11 @@
   import { channelMHz } from '../lib/format.js';
   import Icon from '../lib/Icon.svelte';
   import ScanModal from '../lib/ScanModal.svelte';
+  import SurveyModal from '../lib/SurveyModal.svelte';
   import HistoryModal from '../lib/HistoryModal.svelte';
 
   let scanOpen = $state(false);
+  let surveyOpen = $state(false);
   let historyOpen = $state(false);
 
   function loadVersion(t) {
@@ -342,7 +344,8 @@
           <div class="flex items-baseline justify-between">
             <label class="label" for="ch">RF channel</label>
             <span class="flex items-center gap-3 text-xs text-slate-400">{channelMHz(model.radio.channel ?? 76)} MHz
-              <button class="btn-ghost !px-2 !py-0.5 text-[11px]" onclick={() => (scanOpen = true)} disabled={live.locked}><Icon name="radio" class="size-3" />Scan</button></span>
+              <button class="btn-ghost !px-2 !py-0.5 text-[11px]" onclick={() => (scanOpen = true)} disabled={live.locked}><Icon name="radio" class="size-3" />Scan</button>
+              <button class="btn-ghost !px-2 !py-0.5 text-[11px]" onclick={() => (surveyOpen = true)} disabled={live.locked}><Icon name="target" class="size-3" />Survey</button></span>
           </div>
           <div class="flex items-center gap-3">
             <input id="ch" type="range" min="0" max="83" class="w-full accent-violet-400" bind:value={model.radio.channel} />
@@ -546,6 +549,10 @@
   </div>
 {/if}
 
+{#if surveyOpen}
+  <SurveyModal onClose={() => (surveyOpen = false)}
+               onPick={(r) => { if (model) Object.assign(model.radio, r); }} />
+{/if}
 {#if scanOpen}
   <ScanModal onClose={() => (scanOpen = false)} selected={model?.radio?.channel}
              onPick={model ? (ch) => { model.radio.channel = ch; toast(`Channel ${ch} set in the draft — the nodes must be reflashed for it.`); } : null} />

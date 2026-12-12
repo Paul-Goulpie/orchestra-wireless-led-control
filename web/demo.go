@@ -39,6 +39,8 @@ type Demo struct {
 	trialUntil    time.Time
 	trialFromCh   int
 	trialFromRate string
+
+	survey *demoSurvey // radio survey (demo_survey.go)
 }
 
 const demoTrial = 30 * time.Second
@@ -271,13 +273,14 @@ func (d *Demo) Status() (json.RawMessage, error) {
 		polls = int(up * 1000 / float64(c.Radio.Poll) / 3) // only while the DMX is still
 	}
 	st := map[string]interface{}{
-		"version": "1.12.0", "uptime_s": int(up), "dry_run": false,
+		"version": "1.13.0", "uptime_s": int(up), "dry_run": false,
 		"config_path": "/etc/orchgateway.json", "config_generation": d.gen,
 		"radio": map[string]interface{}{"chip": "nRF24L01+", "channel": c.Radio.Channel,
 			"data_rate": c.Radio.Rate, "pa_level": c.Radio.PA, "repeat_count": c.Radio.Repeat, "sync_count": c.Radio.Sync,
 			"poll_interval_ms": c.Radio.Poll, "poll_idle_ms": idle,
 			"home_channel": orInt(c.Radio.HomeCh, 76), "home_data_rate": orStr(c.Radio.HomeRt, "1mbps"),
-			"beacon_interval_ms": orInt(c.Radio.Beacon, 1000), "trial": d.trialStatus()},
+			"beacon_interval_ms": orInt(c.Radio.Beacon, 1000), "trial": d.trialStatus(),
+			"survey_running": d.surveyRunning()},
 		"num_nodes": len(c.Nodes), "sacn_timeout_ms": 2000,
 		"override": d.overrideStatus(),
 		"counters": map[string]interface{}{
@@ -397,7 +400,7 @@ func demoUplink(pollMs, addr, i, count int, t float64, off bool) interface{} {
 	}
 	seen := int(math.Mod(t+float64(i)*round/float64(count), round) * 1000)
 	return map[string]interface{}{"polls": polls, "replies": polls, "miss_streak": 0, "presence": "present",
-		"firmware": "2.7", "seen_ms_ago": seen, "loss_pct": float64(i%4) * 0.1, "rx_frames": int(t * 30),
+		"firmware": "2.8", "seen_ms_ago": seen, "loss_pct": float64(i%4) * 0.1, "rx_frames": int(t * 30),
 		"lost_frames": i % 4, "rtt_us": 1880, "react_us": 304}
 }
 
@@ -424,6 +427,9 @@ func (d *Demo) Validate(cfg string) ([]string, error) {
 func (d *Demo) Apply(cfg string) (bool, []string, error) {
 	if p, _ := d.Validate(cfg); len(p) > 0 {
 		return false, p, nil
+	}
+	if d.surveyRunning() {
+		return false, []string{"a radio survey is running: wait for it or cancel it"}, nil
 	}
 	d.mu.Lock()
 	d.trialExpire()
