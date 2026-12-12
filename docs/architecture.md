@@ -67,7 +67,7 @@ deployment.
 | Parameter | Value |
 |-----------|-------|
 | Chip | NRF24L01+ |
-| Frequency | 2.4 GHz, channel 76 by default (changeable live, see below) |
+| Frequency | 2.4 GHz, channel 76 by default (changeable live, see below); 0–83 only (ISM band, 0–82 at 2 Mbps) |
 | Data rate | **1 Mbps** by default (`make RADIO_RATE_KBPS=250` on the bench) |
 | Payload size | 32 bytes (fixed) |
 | Auto-ACK | Disabled (broadcast) |
@@ -228,6 +228,63 @@ itself after 30 s with nothing stored; with the gateway moved without
 announcement (beacon off), the node started hunting after 4 s and was back
 1-2 s after the beacon was turned on.
 
+### Radio survey (gateway ≥ 1.13, firmware ≥ 2.8)
+
+Finds the best channel / data rate / PA level for the rig as it stands, by
+measuring every node. The nRF24L01+ has no RSSI (only RPD: above −64 dBm or
+not), so the **link margin is measured by stepping the PA down**: the four
+levels are 6 dB apart, and a setting that still reaches every node two
+levels lower than the one used has ~12 dB to spare (people in the hall,
+phones, a moved truss).
+
+One *point* = channel × data rate × PA level:
+
+1. On the working channel the gateway announces a **probe** (4 copies,
+   40 ms apart, each giving the time left) with the dwell the point needs.
+2. Gateway and nodes move to the probed setting; the gateway sends 200
+   numbered **TEST** packets (a fresh test id per point), then polls every
+   node (up to 3 rounds) with a SYNC whose `rgb[6]` = `'T'`: the node
+   answers with how many TEST packets of that id it received, and how many
+   were above −64 dBm.
+3. At the end of the dwell (≤ 3.5 s) every node goes back to the channel it
+   came from **by itself**, whatever it heard meanwhile (no hunting during a
+   probe): a node that cannot hear the probed setting at all is never
+   stranded. A node that missed the announcement just hears nothing for one
+   dwell, under the 4 s that would make it hunt.
+
+```
+PROBE   [ 0xFF | 0 | 'C' 'H' 'A' 'N' | 'P' | ch | rate | 0 | delay_ms (LE) | check | dwell_ms (LE) | ~(dwell bytes) | 0 × 18 ]
+TEST    [ 0xFF | 0 | 'T' 'E' 'S' 'T' | test_id | 0 × 25 ]
+reply   [ 'T' | addr | token | fw | test_id | 0 | test_rx (LE16) | test_rpd (LE16) ]   (10 bytes, like the usual reply)
+```
+
+The candidate channels are the working one plus the quietest ones of a
+1.5 s scan (away from the centre of Wi-Fi channels 1 / 6 / 11, spread over
+0–82 so that 2 Mbps fits), 4 in all by default: 48 points, ~25 s for a
+node, about a minute for 60. Nodes that did not answer the presence polls
+before are left out (listed as `absent`; they would fail every point).
+The LED output stops meanwhile (nodes blank after 2 s) and resumes after.
+
+**Ranking.** A point *passes* when every node answered and the weakest
+received ≥ `target_pct` (99 %). Per channel × data rate, the longest run of
+passing PA levels gives the lowest level that works (`lo`); the recommended
+level is `lo` + 2 (12 dB), capped by the highest passing level (higher ones
+may *overload* a node close to the antenna). The recommendation is the
+fastest data rate that keeps the margin (shortest bursts: 23 / 44 / 159 ms
+for a full update of 60 nodes at 2M / 1M / 250k), then the larger margin,
+the quieter channel, the current channel. With no setting reaching the
+margin, the one with the most headroom. Repeats are sized for < 0.1 % frame
+loss from the weakest node's packet loss (at least one lost packet per run
+assumed: 200 perfect packets prove little). Applying the recommendation
+goes through the usual 30 s trial.
+
+Bench (node 1 at ~1 m from the PA+LNA module, 250 kbps working channel):
+`min`/`low` 100 % at 250k and 1M on every channel, `high`/`max` 0.5-50 %
+(**overload**, as measured by hand before); 2 Mbps 70-76 % at every level,
+with no RX FIFO overflow on the node: a limit of the 2 Mbps link on this
+hardware (RF-Nano), not of the firmware. Margin provable only to "≥ 6 dB"
+there: the node already hears the lowest level and overloads above `low`.
+
 ---
 
 ## frame_id logic
@@ -358,7 +415,7 @@ JSON file with three sections:
     "spi_device":   "/dev/spidev0.0",   // SPI bus device
     "spi_speed_hz": 10000000,            // SPI clock speed (max 10 MHz)
     "ce_pin":       25,                  // GPIO BCM pin for NRF24 CE
-    "channel":      76,                  // RF channel (0-125)
+    "channel":      76,                  // RF channel (0-83: ISM band; 0-82 at 2mbps)
     "data_rate":    "1mbps",             // "250kbps" | "1mbps" | "2mbps"
     "pa_level":     "max",               // "min" | "low" | "high" | "max"
     "repeat_count": 1,                   // extra TX repetitions per packet

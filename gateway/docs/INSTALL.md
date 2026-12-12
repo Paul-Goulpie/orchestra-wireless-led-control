@@ -217,6 +217,9 @@ The gateway serves `org.orchestra.Gateway1` on the system bus (object
 | `ConfirmRadio()` | → `b s` | keep the radio channel / data rate change on trial (saved; the nodes store it) |
 | `RevertRadio()` | → `b s` | go back to the previous channel now (otherwise automatic after 30 s) |
 | `ScanChannels(u duration_ms)` | → `u aq` | spectrum scan: number of sweeps, and per channel (126) the sweeps that saw a carrier above −64 dBm. 100–1500 ms (below the nodes' 2 s timeout); transmission pauses meanwhile, the LEDs keep their colour |
+| `StartSurvey(s params)` | → `b s` | radio survey (channel × data rate × PA level, firmware ≥ 2.8): `{}` for the defaults, or `channels` (list), `auto_channels` (4), `data_rates`, `pa_levels`, `packets` (200), `target_pct` (99), `margin_db` (12). The LED output stops while it runs; configuration changes and scans are refused |
+| `GetSurvey()` | → `s` | progress and last result (JSON: `state`, `progress`, `points`, `summary`, `recommendation`) |
+| `CancelSurvey()` | → `b` | stop after the current point |
 | `Version` | property `s` | |
 | `ConfigGeneration` | property `u` | incremented at each applied configuration |
 | `ConfigChanged(u)` | signal | emitted after each applied configuration |
