@@ -31,6 +31,8 @@ typedef struct {
     int          sync_count;     /* SYNC copies after each burst (0 = no display sync) */
     uint32_t     poll_interval_ms; /* uplink: one node polled at most this often (0 = off) */
     uint32_t     poll_window_us;   /* uplink: how long to listen for the reply */
+    uint32_t     poll_idle_ms;     /* uplink: poll only once no DMX change went out for this
+                                    * long (free radio: no added latency); 0 = any time */
     uint8_t      poll_only;        /* uplink: poll only this address (0 = every node; bench tests) */
 } radio_config_t;
 

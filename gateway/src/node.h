@@ -61,7 +61,11 @@ typedef struct {
     float    loss_pct;       /* frame loss between the last two replies, -1 = unknown */
     uint16_t react_us;
     uint32_t rtt_us;         /* end of poll TX -> reply received */
+    uint32_t miss_streak;    /* consecutive polls without a reply */
 } node_uplink_t;
+
+/* Presence derived from the polls: a single lost reply is tolerated */
+#define NODE_UPLINK_ABSENT_MISSES 2
 typedef struct {
     char     name[64];
     uint8_t  address;        /* 1-63 */

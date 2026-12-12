@@ -97,4 +97,5 @@ void node_uplink_reply(node_state_t *node, const node_reply_v1_t *r,
     u->rtt_us        = rtt_us;
     u->last_reply_ns = now_ns;
     u->replies++;
+    u->miss_streak   = 0;
 }

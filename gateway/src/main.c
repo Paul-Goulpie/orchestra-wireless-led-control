@@ -558,6 +558,7 @@ int main(int argc, char *argv[])
     int64_t          last_poll_ns = 0;
     int              poll_idx     = 0;   /* round robin over the nodes */
     uint8_t          poll_token   = 0;
+    int64_t          last_change_ns = 0;   /* last DMX change / override / off sent */
 
     while (g_running) {
 
@@ -600,9 +601,14 @@ int main(int argc, char *argv[])
             }
             if (sync_count && last_sync_ns + SYNC_KEEPALIVE_NS < deadline)
                 deadline = last_sync_ns + SYNC_KEEPALIVE_NS;
-            if (sync_count && cfg->radio.poll_interval_ms && cfg->num_nodes &&
-                last_poll_ns + (int64_t)cfg->radio.poll_interval_ms * 1000000LL < deadline)
-                deadline = last_poll_ns + (int64_t)cfg->radio.poll_interval_ms * 1000000LL;
+            if (sync_count && cfg->radio.poll_interval_ms && cfg->num_nodes) {
+                int64_t next_poll = last_poll_ns + (int64_t)cfg->radio.poll_interval_ms * 1000000LL;
+                int64_t idle_end  = last_change_ns + (int64_t)cfg->radio.poll_idle_ms * 1000000LL;
+                if (idle_end > next_poll)
+                    next_poll = idle_end;
+                if (next_poll < deadline)
+                    deadline = next_poll;
+            }
             if (override_update(&gw.ov, now)) {
                 if (override_animated(&gw.ov) && now + OVERRIDE_FRAME_NS < deadline)
                     deadline = now + OVERRIDE_FRAME_NS;
@@ -650,6 +656,7 @@ int main(int argc, char *argv[])
         gw.pending = 0;
         int     tx_count = 0;
         int64_t now      = now_ns();
+        int     changes  = gw.num_retired;   /* packets that are not plain refreshes */
 
         for (int i = 0; i < gw.num_retired; i++) {
             tx_since[tx_count] = 0;
@@ -667,9 +674,10 @@ int main(int argc, char *argv[])
              * DMX; the DMX buffer and flags are kept for later */
             uint8_t orgb[NODE_CHANNELS];
             if (ov_on && override_rgb(&gw.ov, nd, i, cfg->num_nodes, now, orgb)) {
-                if (!nd->overridden || memcmp(orgb, nd->sent_rgb, NODE_CHANNELS) != 0 ||
-                    now - nd->last_tx_ns >= refresh_ns) {
+                int changed = !nd->overridden || memcmp(orgb, nd->sent_rgb, NODE_CHANNELS) != 0;
+                if (changed || now - nd->last_tx_ns >= refresh_ns) {
                     node_build_packet_rgb(nd, orgb, &tx_queue[tx_count++]);
+                    changes += changed;
                     nd->overridden = true;
                     nd->last_tx_ns = now;
                 }
@@ -689,7 +697,9 @@ int main(int argc, char *argv[])
             if (nd->off_pending) {
                 node_build_off_packet(nd, &tx_queue[tx_count++]);
                 nd->off_pending = false;
+                changes++;
             } else if (nd->dirty) {
+                changes++;
                 tx_since[tx_count] = nd->dirty_since_ns;
                 node_build_packet(nd, &tx_queue[tx_count++]);
                 nd->dirty = false;
@@ -707,10 +717,15 @@ int main(int argc, char *argv[])
         /* --- Transmit (outside lock — radio TX can take several ms) --- */
         /* Every burst ends with SYNC; an idle radio gets a keepalive SYNC */
         /* Uplink: the last SYNC of the burst asks one node to reply (a
-         * SYNC-only burst when nothing else is due) */
+         * SYNC-only burst when nothing else is due). Free radio only: no
+         * poll while DMX changes are flowing, so a show never waits for one */
+        if (changes)
+            last_change_ns = now;
         int want_poll = sync_count && !dry_run && cfg->radio.poll_interval_ms &&
                         cfg->num_nodes > 0 &&
-                        now - last_poll_ns >= (int64_t)cfg->radio.poll_interval_ms * 1000000LL;
+                        now - last_poll_ns >= (int64_t)cfg->radio.poll_interval_ms * 1000000LL &&
+                        (changes == 0 || cfg->radio.poll_idle_ms == 0) &&
+                        now - last_change_ns >= (int64_t)cfg->radio.poll_idle_ms * 1000000LL;
         int with_sync = sync_count &&
                         (tx_count > 0 || want_poll || now - last_sync_ns >= SYNC_KEEPALIVE_NS);
         if (with_sync)
@@ -739,6 +754,7 @@ int main(int argc, char *argv[])
                 pthread_mutex_lock(&gw.mutex);
                 pn->uplink.polls++;
                 if (ok) node_uplink_reply(pn, &reply, rtt, p1);
+                else    pn->uplink.miss_streak++;
                 pthread_mutex_unlock(&gw.mutex);
                 if (r == 1 && !ok)
                     LOG_DEBUG("Uplink: unexpected reply (magic %02x addr %u token %u)",

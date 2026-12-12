@@ -328,6 +328,7 @@ char *gw_status_json(gw_ctx_t *gw)
     cJSON_AddNumberToObject(radio, "repeat_count", c->radio.repeat_count);
     cJSON_AddNumberToObject(radio, "sync_count", c->radio.sync_count);
     cJSON_AddNumberToObject(radio, "poll_interval_ms", c->radio.poll_interval_ms);
+    cJSON_AddNumberToObject(radio, "poll_idle_ms", c->radio.poll_idle_ms);
     cJSON_AddNumberToObject(root, "num_nodes", c->num_nodes);
     {
         override_t ov = gw->ov;
@@ -438,6 +439,13 @@ char *gw_nodes_json(gw_ctx_t *gw)
             cJSON *up = cJSON_AddObjectToObject(o, "uplink");
             cJSON_AddNumberToObject(up, "polls", u->polls);
             cJSON_AddNumberToObject(up, "replies", u->replies);
+            cJSON_AddNumberToObject(up, "miss_streak", u->miss_streak);
+            /* present: replied to one of the last polls; absent: the last
+             * NODE_UPLINK_ABSENT_MISSES polls went unanswered (node off, out
+             * of range, or firmware < 2.6); pending: not enough polls yet */
+            cJSON_AddStringToObject(up, "presence",
+                u->replies && u->miss_streak < NODE_UPLINK_ABSENT_MISSES ? "present" :
+                u->miss_streak >= NODE_UPLINK_ABSENT_MISSES ? "absent" : "pending");
             if (u->replies) {
                 char fw[8];
                 snprintf(fw, sizeof(fw), "%u.%u", u->fw >> 4, u->fw & 15);
