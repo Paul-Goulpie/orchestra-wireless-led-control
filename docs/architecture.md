@@ -165,7 +165,10 @@ in progress, ≤ 5 ms. `poll_idle_ms: 0` restores polling at any time.
 **Presence** (`uplink.presence` in `GetNodes`, dot on each node in the web
 interface): `present` once the node answered and as long as fewer than 2
 polls in a row went unanswered, `absent` after 2 unanswered polls (node off,
-out of range, or firmware < 2.6), `pending` before. With `poll_interval_ms`
+out of range, or firmware < 2.6), `pending` before. A node with
+`"poll": false` in the configuration (an address with no hardware behind it
+yet) is never asked: no airtime spent on it, no presence reported
+(`GetNodes` → `"poll": false`, `uplink` null). With `poll_interval_ms`
 at 250, a 60-node rig is checked every 15 s of stillness: a node is reported
 absent ~30 s after it disappears, for ~2 % of airtime (~5 ms per poll).
 
@@ -336,7 +339,8 @@ JSON file with three sections:
       "address":     1,                  // 1-63
       "num_leds":    10,
       "universe_id": 1,                  // which sACN universe carries this node
-      "dmx_start":   1                   // 1-indexed DMX channel in the universe
+      "dmx_start":   1,                  // 1-indexed DMX channel in the universe
+      "poll":        true                // optional: false = no presence poll for this address
     }
   ]
 }

@@ -28,7 +28,9 @@ screenshots` regenerates them.
   while the DMX is still: a green dot on a node that answered, a red one
   (and a red border) after two unanswered polls. The tooltip gives the
   firmware version, when it was last seen and its frame loss; the nodes
-  header counts present / absent nodes. Needs firmware ≥ 2.6.
+  header counts present / absent nodes. Needs firmware ≥ 2.6. Addresses
+  with no node behind them can be left out (Poll column of the node table,
+  or "Don't poll absent" to untick every node the gateway found absent).
 - **Show control** — blackout, test patterns (colours, rainbow, chase, node
   address in binary to check the jumpers) for a chosen duration; click a
   node in the grid to make it blink (identify). A banner on every page shows
