@@ -31,6 +31,8 @@ type GatewayClient interface {
 	SetBlackout(on bool) error
 	SetTestPattern(name string, seconds uint32) error
 	ScanChannels(durationMs uint32) (uint32, []uint16, error)
+	ConfirmRadio() (bool, string, error)
+	RevertRadio() (bool, string, error)
 	ConfigChanges() <-chan uint32
 }
 
@@ -151,6 +153,18 @@ func (g *Gateway) SetTestPattern(name string, seconds uint32) error {
 func (g *Gateway) ScanChannels(durationMs uint32) (sweeps uint32, hits []uint16, err error) {
 	err = g.call(time.Duration(durationMs)*time.Millisecond+6*time.Second, "ScanChannels",
 		[]interface{}{durationMs}, &sweeps, &hits)
+	return
+}
+
+// ConfirmRadio keeps a radio channel change on trial (gateway >= 1.12).
+func (g *Gateway) ConfirmRadio() (ok bool, msg string, err error) {
+	err = g.call(5*time.Second, "ConfirmRadio", nil, &ok, &msg)
+	return
+}
+
+// RevertRadio goes back to the previous channel now.
+func (g *Gateway) RevertRadio() (ok bool, msg string, err error) {
+	err = g.call(5*time.Second, "RevertRadio", nil, &ok, &msg)
 	return
 }
 

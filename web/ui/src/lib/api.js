@@ -42,6 +42,8 @@ export const api = {
   pattern: (name, seconds) => request('POST', '/api/pattern', { name, seconds }),
   lock: (on, password = '') => request('POST', '/api/lock', { on, password }),
   scan: (duration_ms) => request('POST', '/api/radio/scan', { duration_ms }),
+  radioConfirm: () => request('POST', '/api/radio/confirm', {}),
+  radioRevert: () => request('POST', '/api/radio/revert', {}),
   history: () => request('GET', '/api/history'),
   historyEntry: (id) => request('GET', `/api/history/${id}`),
   logs: (lines = 1000) => request('GET', `/api/logs?lines=${lines}`),

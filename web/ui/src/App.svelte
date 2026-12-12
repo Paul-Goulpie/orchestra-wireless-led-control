@@ -5,6 +5,7 @@
   import Icon from './lib/Icon.svelte';
   import Toasts from './lib/Toasts.svelte';
   import OverrideBanner from './lib/OverrideBanner.svelte';
+  import RadioTrialBanner from './lib/RadioTrialBanner.svelte';
   import LockControl from './lib/LockControl.svelte';
   import Login from './pages/Login.svelte';
   import Dashboard from './pages/Dashboard.svelte';
@@ -108,6 +109,7 @@
             </div>
           </div>
         {/if}
+        <RadioTrialBanner />
         <OverrideBanner />
         <Page />
       </main>

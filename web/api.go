@@ -48,6 +48,9 @@ func NewServer(gw GatewayClient, logs LogSource, auth *Auth, hub *Hub, set *Sett
 	s.mux.HandleFunc("/api/history", s.authed(s.handleHistoryList))
 	s.mux.HandleFunc("/api/history/", s.authed(s.handleHistoryItem))
 	s.mux.HandleFunc("/api/radio/scan", s.authed(s.post(s.unlocked(s.handleScan))))
+	// Allowed in show mode: a trial started before locking must be settled
+	s.mux.HandleFunc("/api/radio/confirm", s.authed(s.post(s.handleRadioTrial(true))))
+	s.mux.HandleFunc("/api/radio/revert", s.authed(s.post(s.handleRadioTrial(false))))
 	s.mux.HandleFunc("/api/status", s.authed(s.handleStatus))
 	s.mux.HandleFunc("/api/nodes", s.authed(s.handleNodes))
 	s.mux.HandleFunc("/api/config", s.authed(s.handleConfig))
@@ -390,6 +393,29 @@ func (s *Server) handleBlackout(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("blackout %v from %s", req.On, clientIP(r))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleRadioTrial keeps (confirm) or reverts a radio channel change on trial
+func (s *Server) handleRadioTrial(confirm bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		call, what := s.gw.RevertRadio, "revert"
+		if confirm {
+			call, what = s.gw.ConfirmRadio, "confirm"
+		} else {
+			s.hist.Note("web · " + clientIP(r) + " · radio revert")
+		}
+		ok, msg, err := call()
+		if err != nil {
+			gatewayError(w, err)
+			return
+		}
+		log.Printf("radio change %s from %s: %v (%s)", what, clientIP(r), ok, msg)
+		if !ok {
+			writeError(w, http.StatusConflict, msg)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "message": msg})
+	}
 }
 
 func (s *Server) handlePattern(w http.ResponseWriter, r *http.Request) {

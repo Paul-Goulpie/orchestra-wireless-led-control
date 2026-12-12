@@ -29,8 +29,9 @@ const cmd = (method, params = {}) => new Promise((res, rej) => { const id = ++n;
 const js = async (expression) => (await cmd('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })).result?.value;
 const size = (width, height, deviceScaleFactor = 1, mobile = false) => cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile });
 const go = async (path, wait = 2500) => { await cmd('Page.navigate', { url: BASE + path }); await sleep(300); await cmd('Page.reload', { ignoreCache: true }); await sleep(wait); };
-async function shot(name, full = false) {
+async function shot(name, full = false, height = 0) {
   const p = { format: 'png' };
+  if (height) p.clip = { x: 0, y: 0, width: 1440, height, scale: 1 };
   if (full) {
     const h = await js('document.documentElement.scrollHeight'), w = await js('document.documentElement.clientWidth');
     Object.assign(p, { captureBeyondViewport: true, clip: { x: 0, y: 0, width: w, height: h, scale: 1 } });
@@ -62,6 +63,12 @@ try {
   console.log('start', await click('Start scan')); await sleep(10000);
   await js("document.querySelectorAll('svg rect')[34]?.dispatchEvent(new MouseEvent('mouseenter'))");
   await sleep(400); await shot('scan');
+
+  // Radio channel change on trial: banner with presence and countdown
+  console.log('trial', await js(`fetch('/api/config').then(r=>r.json()).then(c=>{const j=JSON.parse(c.text); j.radio.channel=40;
+    return fetch('/api/config/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:JSON.stringify(j,null,2)})})}).then(r=>r.json()).then(r=>r.messages.join(' '))`));
+  await go('/#/dashboard', 6000); await shot('radio-trial', false, 330);
+  console.log('revert', await post('/api/radio/revert', {})); await sleep(1500);
 
   await go('/#/logs', 3000); await shot('logs');
   console.log('lock', await post('/api/lock', { on: true }));

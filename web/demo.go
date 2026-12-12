@@ -33,6 +33,74 @@ type Demo struct {
 	patternUntil  time.Time // zero = until stopped
 	identify      int
 	identifyUntil time.Time
+
+	// Radio change on trial (as the gateway: reverted unless confirmed)
+	trialPrev     string
+	trialUntil    time.Time
+	trialFromCh   int
+	trialFromRate string
+}
+
+const demoTrial = 30 * time.Second
+
+// radioOf extracts the channel / data rate / beacon of a configuration
+func radioOf(cfg string) (ch int, rate string, beacon int) {
+	var c struct {
+		Radio struct {
+			Channel int    `json:"channel"`
+			Rate    string `json:"data_rate"`
+			Beacon  *int   `json:"beacon_interval_ms"`
+		} `json:"radio"`
+	}
+	json.Unmarshal([]byte(cfg), &c)
+	beacon = 1000
+	if c.Radio.Beacon != nil {
+		beacon = *c.Radio.Beacon
+	}
+	return c.Radio.Channel, c.Radio.Rate, beacon
+}
+
+// trialExpire reverts an unconfirmed radio change (called with d.mu held)
+func (d *Demo) trialExpire() {
+	if d.trialPrev == "" || time.Now().Before(d.trialUntil) {
+		return
+	}
+	d.revertLocked()
+}
+
+func (d *Demo) revertLocked() {
+	d.cfg, d.trialPrev = d.trialPrev, ""
+	d.gen++
+	gen := d.gen
+	go func() {
+		d.log("WRN", "Radio: change not confirmed — back to the previous channel")
+		select {
+		case d.changes <- gen:
+		default:
+		}
+	}()
+}
+
+func (d *Demo) ConfirmRadio() (bool, string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.trialExpire()
+	if d.trialPrev == "" {
+		return false, "no radio change awaiting confirmation", nil
+	}
+	d.trialPrev = ""
+	go d.log("INF", "Radio: radio change kept and saved")
+	return true, "radio change kept and saved", nil
+}
+
+func (d *Demo) RevertRadio() (bool, string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.trialPrev == "" {
+		return false, "no radio change awaiting confirmation", nil
+	}
+	d.revertLocked()
+	return true, "reverting the radio change", nil
 }
 
 var demoPatterns = map[string]bool{"off": true, "": true, "white": true, "red": true, "green": true,
@@ -140,6 +208,9 @@ type demoCfg struct {
 		Sync    int    `json:"sync_count"`
 		Poll    int    `json:"poll_interval_ms"`
 		Idle    *int   `json:"poll_idle_ms"`
+		HomeCh  *int   `json:"home_channel"`
+		HomeRt  string `json:"home_data_rate"`
+		Beacon  *int   `json:"beacon_interval_ms"`
 	} `json:"radio"`
 	Universes []struct {
 		ID   int    `json:"id"`
@@ -158,9 +229,20 @@ type demoCfg struct {
 func (d *Demo) parsed() demoCfg {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.trialExpire()
 	var c demoCfg
 	json.Unmarshal([]byte(d.cfg), &c)
 	return c
+}
+
+func (d *Demo) trialStatus() interface{} {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.trialPrev == "" {
+		return nil
+	}
+	return map[string]interface{}{"remaining_ms": time.Until(d.trialUntil).Milliseconds(),
+		"from_channel": d.trialFromCh, "from_data_rate": d.trialFromRate, "reverting": false}
 }
 
 func (d *Demo) Status() (json.RawMessage, error) {
@@ -189,11 +271,13 @@ func (d *Demo) Status() (json.RawMessage, error) {
 		polls = int(up * 1000 / float64(c.Radio.Poll) / 3) // only while the DMX is still
 	}
 	st := map[string]interface{}{
-		"version": "1.11.0", "uptime_s": int(up), "dry_run": false,
+		"version": "1.12.0", "uptime_s": int(up), "dry_run": false,
 		"config_path": "/etc/orchgateway.json", "config_generation": d.gen,
 		"radio": map[string]interface{}{"chip": "nRF24L01+", "channel": c.Radio.Channel,
 			"data_rate": c.Radio.Rate, "pa_level": c.Radio.PA, "repeat_count": c.Radio.Repeat, "sync_count": c.Radio.Sync,
-			"poll_interval_ms": c.Radio.Poll, "poll_idle_ms": idle},
+			"poll_interval_ms": c.Radio.Poll, "poll_idle_ms": idle,
+			"home_channel": orInt(c.Radio.HomeCh, 76), "home_data_rate": orStr(c.Radio.HomeRt, "1mbps"),
+			"beacon_interval_ms": orInt(c.Radio.Beacon, 1000), "trial": d.trialStatus()},
 		"num_nodes": len(c.Nodes), "sacn_timeout_ms": 2000,
 		"override": d.overrideStatus(),
 		"counters": map[string]interface{}{
@@ -286,6 +370,20 @@ func (d *Demo) Nodes() (json.RawMessage, error) {
 	return json.Marshal(out)
 }
 
+func orInt(p *int, def int) int {
+	if p == nil {
+		return def
+	}
+	return *p
+}
+
+func orStr(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}
+
 // demoUplink simulates the presence polls: two nodes of the rig never answer
 func demoUplink(pollMs, addr, i, count int, t float64, off bool) interface{} {
 	if pollMs <= 0 || off {
@@ -299,7 +397,7 @@ func demoUplink(pollMs, addr, i, count int, t float64, off bool) interface{} {
 	}
 	seen := int(math.Mod(t+float64(i)*round/float64(count), round) * 1000)
 	return map[string]interface{}{"polls": polls, "replies": polls, "miss_streak": 0, "presence": "present",
-		"firmware": "2.6", "seen_ms_ago": seen, "loss_pct": float64(i%4) * 0.1, "rx_frames": int(t * 30),
+		"firmware": "2.7", "seen_ms_ago": seen, "loss_pct": float64(i%4) * 0.1, "rx_frames": int(t * 30),
 		"lost_frames": i % 4, "rtt_us": 1880, "react_us": 304}
 }
 
@@ -328,16 +426,29 @@ func (d *Demo) Apply(cfg string) (bool, []string, error) {
 		return false, p, nil
 	}
 	d.mu.Lock()
+	d.trialExpire()
+	if d.trialPrev != "" {
+		d.mu.Unlock()
+		return false, []string{"a radio channel change is awaiting confirmation: keep or revert it first"}, nil
+	}
+	msg := "applied (demo)"
+	och, orate, obeacon := radioOf(d.cfg)
+	nch, nrate, nbeacon := radioOf(cfg)
+	if obeacon > 0 && nbeacon > 0 && (och != nch || orate != nrate) {
+		d.trialPrev, d.trialUntil = d.cfg, time.Now().Add(demoTrial)
+		d.trialFromCh, d.trialFromRate = och, orate
+		msg += " — radio change on trial: keep it within 30 s or it is reverted"
+	}
 	d.cfg = cfg
 	d.gen++
 	gen := d.gen
 	d.mu.Unlock()
-	d.log("INF", "Configuration applied and saved (demo)")
+	d.log("INF", "Configuration applied (demo): "+msg)
 	select {
 	case d.changes <- gen:
 	default:
 	}
-	return true, []string{"applied (demo)"}, nil
+	return true, []string{msg}, nil
 }
 
 // ScanChannels: a Wi-Fi access point on channel 6 (nRF 22-42), a weaker

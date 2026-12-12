@@ -31,6 +31,11 @@
   let confirmOpen = $state(false);
   let genOpen = $state(false);
   let advanced = $state(false);
+  let homeOpen = $state(false);
+  // Nodes that answered with a firmware that cannot follow a channel change
+  let oldFirmware = $derived(live.nodes.filter((n) => n.uplink?.firmware &&
+    n.uplink.firmware.localeCompare('2.7', undefined, { numeric: true }) < 0).length);
+  let trialOn = $derived(!!live.gateway?.radio?.trial);
   let remoteChanged = $state(false);
   let nodeFilter = $state('');
   let fileInput;
@@ -226,7 +231,10 @@
     try {
       const r = await api.apply(text);
       if (r.applied) {
-        toast('Configuration applied and saved.', 'ok');
+        if (r.messages.some((m) => m.includes('on trial')))
+          toast('Radio change on trial: keep it from the banner within 30 s.', 'ok', 6000);
+        else
+          toast('Configuration applied and saved.', 'ok');
         confirmOpen = false;
         await load();
       } else {
@@ -301,7 +309,8 @@
   <div class="ml-auto flex gap-2">
     <button class="btn-ghost" onclick={reloadFile} disabled={live.locked} title="Re-read /etc/orchgateway.json"><Icon name="refresh" /><span class="hidden sm:inline">Re-read file</span></button>
     <button class="btn-ghost" onclick={() => setDraft(original)} disabled={!dirty}><Icon name="undo" />Discard</button>
-    <button class="btn-primary" onclick={() => (confirmOpen = true)} disabled={live.locked || !dirty || !!parseError || problems.length > 0 || validating}>
+    <button class="btn-primary" onclick={() => (confirmOpen = true)} disabled={live.locked || trialOn || !dirty || !!parseError || problems.length > 0 || validating}
+            title={trialOn ? 'Keep or revert the radio change first' : undefined}>
       <Icon name="zap" />Apply
     </button>
   </div>
@@ -339,7 +348,7 @@
             <input id="ch" type="range" min="0" max="125" class="w-full accent-violet-400" bind:value={model.radio.channel} />
             <input type="number" min="0" max="125" class="input w-20" bind:value={model.radio.channel} />
           </div>
-          <p class="mt-1 text-[11px] text-slate-500">Must match the nodes (set when they are flashed). Keep it within 0–83: above is outside the 2.4 GHz ISM band.</p>
+          <p class="mt-1 text-[11px] text-slate-500">Nodes with firmware ≥ 2.7 follow a change (beacon on); older ones only listen on the channel they were flashed with. Keep it within 0–83: above is outside the 2.4 GHz ISM band.</p>
         </div>
         <div class="flex flex-wrap gap-6">
           <div>
@@ -370,6 +379,20 @@
             <div><label class="label" for="irq">IRQ line (-1 = none)</label><input id="irq" type="number" class="input" bind:value={model.radio.irq_pin} /></div>
           </div>
           <p class="text-[11px] text-amber-200/80">Changing these re-initializes the radio.</p>
+        {/if}
+        <button class="flex items-center gap-1 text-xs text-slate-400 hover:text-slate-200" onclick={() => (homeOpen = !homeOpen)}>
+          <Icon name="chevron" class="size-3.5 transition {homeOpen ? 'rotate-180' : ''}" />Home channel &amp; beacon
+        </button>
+        {#if homeOpen}
+          <div class="grid grid-cols-2 gap-4">
+            <div><label class="label" for="hch">Home channel</label><input id="hch" type="number" min="0" max="125" class="input" bind:value={model.radio.home_channel} placeholder="76" /></div>
+            <div>
+              <span class="label">Home data rate</span>
+              <div class="seg">{#each RATES as v}<button class:on={(model.radio.home_data_rate ?? '1mbps') === v} onclick={() => (model.radio.home_data_rate = v)}>{v}</button>{/each}</div>
+            </div>
+            <div><label class="label" for="bcn">Beacon interval (ms, 0 = off)</label><input id="bcn" type="number" min="0" max="10000" step="100" class="input" bind:value={model.radio.beacon_interval_ms} placeholder="1000" /></div>
+          </div>
+          <p class="text-[11px] text-slate-500">The home channel is the one the nodes were built with (firmware RADIO_CHANNEL / RADIO_RATE_KBPS): a node that loses the gateway looks for the beacon there, then joins the working channel it announces. With the beacon off, a channel change is neither announced nor followed.</p>
         {/if}
       </div>
     </section>
@@ -470,9 +493,19 @@
         {#if changes.renamed}<li>{changes.renamed} node(s) renamed</li>{/if}
         {#if changes.polling}<li>presence polling changed on {changes.polling} node(s)</li>{/if}
       </ul>
-      {#if changes.radio.includes('channel') || changes.radio.includes('data_rate')}
+      {#if (changes.radio.includes('channel') || changes.radio.includes('data_rate')) && (model.radio.beacon_interval_ms ?? 1000) > 0}
+        <div class="mt-4 flex gap-2 rounded-lg bg-sky-400/10 px-3 py-2 text-sm text-sky-100">
+          <Icon name="radio" class="mt-0.5 size-4 shrink-0" /><span>The nodes are told to follow and switch together. The change is <b>on trial</b>:
+          keep it from the banner within 30 s, or the gateway goes back to the current channel by itself.</span>
+        </div>
+        {#if oldFirmware}
+          <div class="mt-2 flex gap-2 rounded-lg bg-amber-400/10 px-3 py-2 text-sm text-amber-100">
+            <Icon name="alert" class="mt-0.5 size-4 shrink-0" />{oldFirmware} node(s) report a firmware older than 2.7: they will not follow.
+          </div>
+        {/if}
+      {:else if changes.radio.includes('channel') || changes.radio.includes('data_rate')}
         <div class="mt-4 flex gap-2 rounded-lg bg-amber-400/10 px-3 py-2 text-sm text-amber-100">
-          <Icon name="alert" class="mt-0.5 size-4 shrink-0" />The nodes must use the same channel and data rate, or they will stop receiving.
+          <Icon name="alert" class="mt-0.5 size-4 shrink-0" />The beacon is off: the change is not announced, the nodes stop receiving until they are reflashed or the beacon is back.
         </div>
       {:else if changes.hw}
         <div class="mt-4 flex gap-2 rounded-lg bg-amber-400/10 px-3 py-2 text-sm text-amber-100">

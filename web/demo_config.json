@@ -10,7 +10,10 @@
     "irq_pin": 70,
     "sync_count": 3,
     "poll_interval_ms": 250,
-    "poll_idle_ms": 300
+    "poll_idle_ms": 300,
+    "home_channel": 76,
+    "home_data_rate": "250kbps",
+    "beacon_interval_ms": 1000
   },
   "network": {
     "sacn_timeout_ms": 2000,
