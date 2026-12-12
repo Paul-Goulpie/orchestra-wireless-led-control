@@ -83,6 +83,7 @@ typedef struct {
 
     uint8_t  sent_rgb[NODE_CHANNELS]; /* content of the last transmitted packet */
     bool     overridden;          /* last packet came from an override (override.h) */
+    bool     no_poll;             /* config "poll": false — never asked for presence */
     node_uplink_t uplink;         /* poll replies (firmware >= 2.6) */
 } node_state_t;
 

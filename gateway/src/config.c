@@ -233,6 +233,14 @@ static void parse_nodes(const cJSON *nodes, app_config_t *cfg, config_issues_t *
         if (get_num(nd, "num_leds",  1, NODE_MAX_LEDS, &v, where, iss)) ns.num_leds  = (uint8_t)v;
         if (get_num(nd, "dmx_start", 1, 512,           &v, where, iss)) ns.dmx_start = (uint16_t)v;
 
+        /* "poll": false — no presence poll for this address (no hardware
+         * behind it yet, or a node that must stay silent) */
+        const cJSON *poll = cJSON_GetObjectItemCaseSensitive(nd, "poll");
+        if (poll && !cJSON_IsBool(poll))
+            issue(iss, "%s: 'poll' must be true or false — ignored", where);
+        else if (poll)
+            ns.no_poll = cJSON_IsFalse(poll);
+
         if (!get_num(nd, "address", 1, NODE_MAX_ADDR, &v, where, iss)) {
             if (!cJSON_GetObjectItemCaseSensitive(nd, "address"))
                 issue(iss, "%s: 'address' is missing — skipped", where);
@@ -260,6 +268,8 @@ static void parse_nodes(const cJSON *nodes, app_config_t *cfg, config_issues_t *
                   where, ns.dmx_start, ns.dmx_start + ns.num_leds * 3 - 1);
 
         cfg->nodes[cfg->num_nodes++] = ns;
+        if (!ns.no_poll)
+            cfg->num_polled++;
     }
 
     /* Universe references, checked once all universes are known */
@@ -458,9 +468,9 @@ void config_print(const app_config_t *cfg)
     LOG_INFO("  Nodes (%d):", cfg->num_nodes);
     for (int i = 0; i < cfg->num_nodes; i++) {
         const node_state_t *n = &cfg->nodes[i];
-        LOG_INFO("    [%2d] addr=%-3u leds=%-3u univ=%-2u dmx_start=%-4u name=%s",
+        LOG_INFO("    [%2d] addr=%-3u leds=%-3u univ=%-2u dmx_start=%-4u name=%s%s",
                  i, n->address, n->num_leds,
-                 n->universe_id, n->dmx_start, n->name);
+                 n->universe_id, n->dmx_start, n->name, n->no_poll ? " (no poll)" : "");
     }
     LOG_INFO("---------------------");
 }

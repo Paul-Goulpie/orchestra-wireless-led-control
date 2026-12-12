@@ -240,7 +240,8 @@ static void apply_pending_config(gw_ctx_t *gw)
                 if (o->address != n->address) continue;
                 n->frame_id   = o->frame_id;   /* keeps the node's frame filter in step */
                 n->last_tx_ns = o->last_tx_ns;
-                n->uplink     = o->uplink;     /* same physical node */
+                if (!n->no_poll)
+                    n->uplink = o->uplink;     /* same physical node */
                 if (same_mapping(o, n)) {
                     memcpy(n->rgb, o->rgb, sizeof(n->rgb));
                     memcpy(n->sent_rgb, o->sent_rgb, sizeof(n->sent_rgb));
@@ -601,7 +602,7 @@ int main(int argc, char *argv[])
             }
             if (sync_count && last_sync_ns + SYNC_KEEPALIVE_NS < deadline)
                 deadline = last_sync_ns + SYNC_KEEPALIVE_NS;
-            if (sync_count && cfg->radio.poll_interval_ms && cfg->num_nodes) {
+            if (sync_count && cfg->radio.poll_interval_ms && cfg->num_polled) {
                 int64_t next_poll = last_poll_ns + (int64_t)cfg->radio.poll_interval_ms * 1000000LL;
                 int64_t idle_end  = last_change_ns + (int64_t)cfg->radio.poll_idle_ms * 1000000LL;
                 if (idle_end > next_poll)
@@ -722,7 +723,7 @@ int main(int argc, char *argv[])
         if (changes)
             last_change_ns = now;
         int want_poll = sync_count && !dry_run && cfg->radio.poll_interval_ms &&
-                        cfg->num_nodes > 0 &&
+                        cfg->num_polled > 0 &&
                         now - last_poll_ns >= (int64_t)cfg->radio.poll_interval_ms * 1000000LL &&
                         (changes == 0 || cfg->radio.poll_idle_ms == 0) &&
                         now - last_change_ns >= (int64_t)cfg->radio.poll_idle_ms * 1000000LL;
@@ -736,8 +737,12 @@ int main(int argc, char *argv[])
             send_burst(tx_queue, tx_count, with_sync ? &sync_pkt : NULL,
                        want_poll ? sync_count - 1 : sync_count, dry_run);
             if (want_poll) {
-                poll_idx %= cfg->num_nodes;
-                node_state_t *pn = &cfg->nodes[poll_idx++];
+                /* next node in turn, skipping "poll": false (num_polled > 0) */
+                node_state_t *pn;
+                do {
+                    poll_idx %= cfg->num_nodes;
+                    pn = &cfg->nodes[poll_idx++];
+                } while (pn->no_poll);
                 if (cfg->radio.poll_only)
                     for (int k = 0; k < cfg->num_nodes; k++)
                         if (cfg->nodes[k].address == cfg->radio.poll_only) pn = &cfg->nodes[k];

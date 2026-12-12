@@ -27,6 +27,7 @@ typedef struct {
 
     /* Nodes */
     int          num_nodes;
+    int          num_polled;      /* nodes without "poll": false */
     node_state_t nodes[CONFIG_MAX_NODES];
 
     /* Universes */

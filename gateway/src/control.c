@@ -435,6 +435,7 @@ char *gw_nodes_json(gw_ctx_t *gw)
 
         /* Uplink (null until the node was polled at least once) */
         const node_uplink_t *u = &n->uplink;
+        cJSON_AddBoolToObject(o, "poll", !n->no_poll);
         if (u->polls) {
             cJSON *up = cJSON_AddObjectToObject(o, "uplink");
             cJSON_AddNumberToObject(up, "polls", u->polls);
