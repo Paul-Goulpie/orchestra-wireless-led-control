@@ -63,6 +63,7 @@
 #include "node.h"
 #include "stats.h"
 #include "log.h"
+#include "survey.h"
 
 #define DEFAULT_CFG "/etc/orchgateway.json"
 
@@ -656,6 +657,14 @@ int main(int argc, char *argv[])
             continue;
         }
 
+        if (gw.survey_state == 1) {
+            gw.survey_state = 2;
+            pthread_mutex_unlock(&gw.mutex);
+            survey_run(&gw);   /* blocking: the show output waits */
+            last_beacon_ns = 0;
+            continue;
+        }
+
         /* Radio change on trial: deadline passed or revert asked */
         if (gw.trial && (gw.trial_revert || now_ns() >= gw.trial_deadline_ns)) {
             char *json = gw.trial_prev_json;
@@ -725,7 +734,7 @@ int main(int argc, char *argv[])
          * Changes that waited during the previous burst are already older
          * than the window and go out at once. */
         while (gw.pending && g_running && coalesce_ns > 0 && gw.req_state != REQ_WAITING &&
-               gw.scan_state != REQ_WAITING) {
+               gw.scan_state != REQ_WAITING && gw.survey_state != 1) {
             int64_t until = gw.pending_since_ns + coalesce_ns;
             if (now_ns() >= until)
                 break;
@@ -741,7 +750,7 @@ int main(int argc, char *argv[])
             break;
         }
         if ((gw.req_state == REQ_WAITING && gw.req_cfg) || gw.scan_state == REQ_WAITING ||
-            (gw.trial && (gw.trial_revert || now_ns() >= gw.trial_deadline_ns))) {
+            gw.survey_state == 1 || (gw.trial && (gw.trial_revert || now_ns() >= gw.trial_deadline_ns))) {
             pthread_mutex_unlock(&gw.mutex);
             continue;   /* configuration change / scan / revert first */
         }

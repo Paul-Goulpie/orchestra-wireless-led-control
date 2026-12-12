@@ -36,6 +36,10 @@ _Static_assert(sizeof(node_packet_v1_t) == NODE_PACKET_SIZE,
  * that must reply (0 = none), rgb[5] = token echoed in the reply */
 #define NODE_SYNC_POLL_ADDR  4
 #define NODE_SYNC_POLL_TOKEN 5
+/* rgb[6]: kind of reply asked (firmware >= 2.8): 0 = node_reply_v1,
+ * NODE_POLL_KIND_TEST = node_test_reply_t (radio survey) */
+#define NODE_SYNC_POLL_KIND  6
+#define NODE_POLL_KIND_TEST  'T'
 
 /* Uplink reply (node -> gateway), must match firmware struct node_reply_v1 */
 typedef struct __attribute__((packed)) {
@@ -49,6 +53,23 @@ typedef struct __attribute__((packed)) {
 } node_reply_v1_t;
 #define NODE_REPLY_SIZE  10
 #define NODE_REPLY_MAGIC 'R'
+
+/* Survey reply (firmware >= 2.8), same size: counters of the last test */
+typedef struct __attribute__((packed)) {
+    uint8_t  magic;       /* 'T' */
+    uint8_t  addr;
+    uint8_t  token;
+    uint8_t  fw;
+    uint8_t  test_id;     /* test the counters belong to */
+    uint8_t  pad;
+    uint16_t test_rx;     /* TEST packets received */
+    uint16_t test_rpd;    /* ... of which above -64 dBm (RPD) */
+} node_test_reply_t;
+#define NODE_TEST_REPLY_MAGIC 'T'
+
+/* Survey test packet (broadcast): [ 0xFF | seq | 'T' 'E' 'S' 'T' | id | 0... ] */
+#define NODE_TEST_MAGIC  "TEST"
+void node_build_test_packet(node_packet_v1_t *pkt, uint8_t test_id);
 
 /* Uplink state of a node, from its replies */
 typedef struct {
@@ -125,6 +146,12 @@ void node_build_off_packet(node_state_t *node, node_packet_v1_t *pkt);
 #define NODE_CHAN_SWITCH    'S'
 #define NODE_CHAN_BEACON    'B'
 #define NODE_CHAN_CONFIRMED 0x01
+/* 'P' probe (firmware >= 2.8, radio survey): move to ch/rate in `delay_ms`
+ * for `dwell_ms`, then come back on the channel in use, whatever happens:
+ *   [ ... | 'P' | ch | rate | 0 | delay(2) | check | dwell(2) | ~(dwell bytes) ] */
+#define NODE_CHAN_PROBE     'P'
+void node_build_probe_packet(node_packet_v1_t *pkt, uint8_t channel, uint8_t rate,
+                             uint16_t delay_ms, uint16_t dwell_ms);
 
 void node_build_chan_packet(node_packet_v1_t *pkt, char type, uint8_t channel,
                             uint8_t rate, uint8_t flags, uint16_t delay_ms);

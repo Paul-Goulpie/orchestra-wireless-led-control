@@ -210,6 +210,29 @@ static int m_scan(sd_bus_message *m, void *ud, sd_bus_error *e)
     return r;
 }
 
+static int m_survey_start(sd_bus_message *m, void *ud, sd_bus_error *e)
+{
+    (void)e;
+    const char *json;
+    int r = sd_bus_message_read(m, "s", &json);
+    if (r < 0) return r;
+    char msg[256];
+    int rc = gw_survey_start((gw_ctx_t *)ud, json, msg, sizeof(msg));
+    return sd_bus_reply_method_return(m, "bs", rc == 0, msg);
+}
+
+static int m_survey_get(sd_bus_message *m, void *ud, sd_bus_error *e)
+{
+    (void)e;
+    return reply_json(m, gw_survey_json((gw_ctx_t *)ud));
+}
+
+static int m_survey_cancel(sd_bus_message *m, void *ud, sd_bus_error *e)
+{
+    (void)e;
+    return sd_bus_reply_method_return(m, "b", gw_survey_cancel((gw_ctx_t *)ud) == 0);
+}
+
 static int p_version(sd_bus *bus, const char *path, const char *iface,
                      const char *prop, sd_bus_message *reply, void *ud,
                      sd_bus_error *e)
@@ -256,6 +279,13 @@ static const sd_bus_vtable g_vtable[] = {
     SD_BUS_METHOD_WITH_ARGS("ScanChannels", SD_BUS_ARGS("u", duration_ms),
                             SD_BUS_RESULT("u", sweeps, "aq", hits),
                             m_scan, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD_WITH_ARGS("StartSurvey", SD_BUS_ARGS("s", params),
+                            SD_BUS_RESULT("b", started, "s", message),
+                            m_survey_start, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD_WITH_ARGS("GetSurvey", SD_BUS_NO_ARGS, SD_BUS_RESULT("s", json),
+                            m_survey_get, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD_WITH_ARGS("CancelSurvey", SD_BUS_NO_ARGS, SD_BUS_RESULT("b", cancelled),
+                            m_survey_cancel, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_PROPERTY("Version", "s", p_version, 0, SD_BUS_VTABLE_PROPERTY_CONST),
     SD_BUS_PROPERTY("ConfigGeneration", "u", p_generation, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
     SD_BUS_SIGNAL_WITH_ARGS("ConfigChanged", SD_BUS_ARGS("u", generation), 0),

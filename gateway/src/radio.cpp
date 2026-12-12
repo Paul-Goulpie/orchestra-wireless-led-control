@@ -459,6 +459,20 @@ int radio_send_on(uint8_t channel, radio_rate_t rate, const void *pkt, uint8_t l
     return rc;
 }
 
+int radio_set_rf(uint8_t channel, radio_rate_t rate, radio_pa_t pa)
+{
+    if (!g_radio) return -1;
+    static const rf24_pa_dbm_e pa_map[] = {
+        RF24_PA_MIN, RF24_PA_LOW, RF24_PA_HIGH, RF24_PA_MAX
+    };
+    g_radio->ce(LOW);                    /* standby: RF registers may change */
+    g_radio->setChannel(channel);
+    set_rate(rate);
+    g_radio->setPALevel(pa_map[pa <= RADIO_PA_MAX ? pa : RADIO_PA_MAX]);
+    g_stream_max = stream_max(rate);
+    return 0;
+}
+
 void radio_close(void)
 {
     if (g_irq_fd >= 0) {

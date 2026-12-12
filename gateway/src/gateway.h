@@ -67,6 +67,13 @@ typedef struct {
     int             trial_from_rate;
     int             beacon_now;       /* send a beacon right away (confirmation) */
 
+    /* Radio survey (survey.h), run by the main thread: 1 = requested,
+     * 2 = running. survey_json: progress / last result (NULL = none) */
+    int             survey_state;
+    int             survey_cancel;
+    void           *survey_params;    /* survey_params_t */
+    char           *survey_json;
+
     /* Constant after startup */
     const char     *cfg_path;
     int             dry_run;
@@ -125,6 +132,16 @@ int  gw_set_pattern(gw_ctx_t *gw, const char *name, uint32_t seconds);
  * (dry-run, radio failure, timeout) with `msg` set.
  */
 int  gw_scan(gw_ctx_t *gw, uint32_t duration_ms, uint16_t *hits, char *msg, size_t msg_len);
+
+/*
+ * Radio survey (survey.h): start it with JSON parameters ("" = defaults),
+ * returns 0, or -1 with `msg` (invalid parameters, busy, trial, dry-run).
+ * The show output stops while it runs. gw_survey_cancel: -1 if none runs.
+ * gw_survey_json: malloc'ed progress / last result ({"state":"idle"} if none).
+ */
+int   gw_survey_start(gw_ctx_t *gw, const char *json, char *msg, size_t msg_len);
+int   gw_survey_cancel(gw_ctx_t *gw);
+char *gw_survey_json(gw_ctx_t *gw);
 
 /* malloc'ed JSON documents for the control interface (NULL on error) */
 char *gw_config_json(gw_ctx_t *gw);   /* active configuration source text */

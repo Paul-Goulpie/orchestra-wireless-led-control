@@ -104,6 +104,12 @@ int radio_poll(const void *poll_pkt, uint8_t len, uint32_t window_us,
 int radio_send_on(uint8_t channel, radio_rate_t rate, const void *pkt, uint8_t len,
                   int copies);
 
+/*
+ * Retune channel / data rate / PA level in place (radio survey), without
+ * logging. Between bursts. radio_reconfigure() or another call restores.
+ */
+int radio_set_rf(uint8_t channel, radio_rate_t rate, radio_pa_t pa);
+
 /* Release radio resources. */
 void radio_close(void);
 

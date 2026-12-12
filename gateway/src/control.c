@@ -10,6 +10,7 @@
 #include "radio.h"
 #include "stats.h"
 #include "log.h"
+#include "survey.h"
 
 #include <cjson/cJSON.h>
 
@@ -114,12 +115,13 @@ int gw_apply_json(gw_ctx_t *gw, const char *json, int persist,
      * nodes follow it, the file keeps the previous configuration until the
      * change is confirmed (else it is reverted) */
     pthread_mutex_lock(&gw->mutex);
-    if (gw->trial) {
+    if (gw->trial || gw->survey_state) {
+        int survey = gw->survey_state;
         pthread_mutex_unlock(&gw->mutex);
         pthread_mutex_unlock(&gw->req_serial);
         free(cfg); free(dup);
-        snprintf(msg, msg_len, "a radio channel change is awaiting confirmation: "
-                 "keep or revert it first");
+        snprintf(msg, msg_len, survey ? "a radio survey is running: wait for it or cancel it" :
+                 "a radio channel change is awaiting confirmation: keep or revert it first");
         LOG_WARN("Configuration not applied: %s", msg);
         return -2;
     }
@@ -344,6 +346,12 @@ int gw_scan(gw_ctx_t *gw, uint32_t duration_ms, uint16_t *hits, char *msg, size_
 
     pthread_mutex_lock(&gw->req_serial);
     pthread_mutex_lock(&gw->mutex);
+    if (gw->survey_state) {
+        pthread_mutex_unlock(&gw->mutex);
+        pthread_mutex_unlock(&gw->req_serial);
+        snprintf(msg, msg_len, "a radio survey is running");
+        return -1;
+    }
     gw->scan_ms     = duration_ms;
     gw->scan_sweeps = -1;
     gw->scan_state  = REQ_WAITING;
@@ -370,6 +378,69 @@ int gw_scan(gw_ctx_t *gw, uint32_t duration_ms, uint16_t *hits, char *msg, size_
     if (sweeps >= 0)
         LOG_INFO("Radio scan: %u ms, %d sweep(s)", duration_ms, sweeps);
     return sweeps;
+}
+
+/* -----------------------------------------------------------------------
+ * Radio survey
+ * --------------------------------------------------------------------- */
+
+int gw_survey_start(gw_ctx_t *gw, const char *json, char *msg, size_t msg_len)
+{
+    if (gw->dry_run) {
+        snprintf(msg, msg_len, "no radio in dry-run mode");
+        return -1;
+    }
+    survey_params_t *p = (survey_params_t *)malloc(sizeof(*p));
+    if (!p) {
+        snprintf(msg, msg_len, "out of memory");
+        return -1;
+    }
+    if (survey_parse_params(json, p, msg, msg_len) != 0) {
+        free(p);
+        return -1;
+    }
+    pthread_mutex_lock(&gw->req_serial);
+    pthread_mutex_lock(&gw->mutex);
+    int rc = -1;
+    if (gw->survey_state)
+        snprintf(msg, msg_len, "a radio survey is already running");
+    else if (gw->trial)
+        snprintf(msg, msg_len, "a radio channel change is awaiting confirmation: "
+                 "keep or revert it first");
+    else {
+        free(gw->survey_params);
+        gw->survey_params = p;
+        p = NULL;
+        free(gw->survey_json);
+        gw->survey_json   = strdup("{\"state\":\"starting\",\"message\":\"starting\"}");
+        gw->survey_cancel = 0;
+        gw->survey_state  = 1;
+        pthread_cond_signal(&gw->cond);
+        snprintf(msg, msg_len, "radio survey started");
+        rc = 0;
+    }
+    pthread_mutex_unlock(&gw->mutex);
+    pthread_mutex_unlock(&gw->req_serial);
+    free(p);
+    if (rc == 0) LOG_INFO("Radio survey requested");
+    return rc;
+}
+
+int gw_survey_cancel(gw_ctx_t *gw)
+{
+    pthread_mutex_lock(&gw->mutex);
+    int rc = gw->survey_state ? 0 : -1;
+    if (rc == 0) gw->survey_cancel = 1;
+    pthread_mutex_unlock(&gw->mutex);
+    return rc;
+}
+
+char *gw_survey_json(gw_ctx_t *gw)
+{
+    pthread_mutex_lock(&gw->mutex);
+    char *s = strdup(gw->survey_json ? gw->survey_json : "{\"state\":\"idle\"}");
+    pthread_mutex_unlock(&gw->mutex);
+    return s;
 }
 
 uint32_t gw_config_generation(gw_ctx_t *gw)
@@ -438,6 +509,7 @@ char *gw_status_json(gw_ctx_t *gw)
     } else {
         cJSON_AddNullToObject(radio, "trial");
     }
+    cJSON_AddBoolToObject(radio, "survey_running", gw->survey_state != 0);
     cJSON_AddNumberToObject(root, "num_nodes", c->num_nodes);
     {
         override_t ov = gw->ov;

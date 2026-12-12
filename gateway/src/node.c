@@ -93,6 +93,24 @@ void node_build_chan_packet(node_packet_v1_t *pkt, char type, uint8_t channel,
     p[10] = (uint8_t)~sum;
 }
 
+void node_build_probe_packet(node_packet_v1_t *pkt, uint8_t channel, uint8_t rate,
+                             uint16_t delay_ms, uint16_t dwell_ms)
+{
+    node_build_chan_packet(pkt, NODE_CHAN_PROBE, channel, rate, 0, delay_ms);
+    uint8_t *p = pkt->rgb;
+    p[11] = (uint8_t)(dwell_ms & 0xFF);
+    p[12] = (uint8_t)(dwell_ms >> 8);
+    p[13] = (uint8_t)~(uint8_t)(p[11] + p[12]);
+}
+
+void node_build_test_packet(node_packet_v1_t *pkt, uint8_t test_id)
+{
+    memset(pkt, 0, sizeof(*pkt));
+    pkt->dst_addr = NODE_SYNC_ADDR;
+    memcpy(pkt->rgb, NODE_TEST_MAGIC, 4);
+    pkt->rgb[4] = test_id;
+}
+
 void node_uplink_reply(node_state_t *node, const node_reply_v1_t *r,
                        uint32_t rtt_us, int64_t now_ns)
 {
