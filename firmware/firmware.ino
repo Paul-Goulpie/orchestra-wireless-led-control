@@ -1,6 +1,6 @@
 /**
  * Orchestra Wireless LED Control — Node Firmware
- * Version 2.7.0
+ * Version 2.8.0
  *
  * Hardware : RF-Nano (ATmega328P + NRF24L01+)
  * LEDs     : WS2812B x10 per node
@@ -23,6 +23,17 @@
  * and its stored channel until it hears the gateway again: whatever the
  * gateway did meanwhile, the beacon on the home channel brings it back.
  *
+ * Radio survey (firmware >= 2.8): the gateway measures the link on other
+ * channels / data rates / power levels:
+ *   PROBE   [ 0xFF | seq | 'C' 'H' 'A' 'N' | 'P' | ch | rate | 0 | delay(2) | check
+ *             | dwell(2) | check2 ]
+ *           move to ch/rate in `delay` ms for `dwell` ms, then come back on
+ *           the channel in use (whatever was heard meanwhile: no hunting)
+ *   TEST    [ 0xFF | seq | 'T' 'E' 'S' 'T' | test_id | 0... ]
+ *           counted per test_id (and how many came above -64 dBm, RPD)
+ *   A SYNC poll with rgb[6] = 'T' asks for the counters of the last test
+ *   instead of the usual reply (same 10-byte size).
+ *
  * Radio CRC handles integrity — no software CRC needed.
  *
  * Libraries (arduino-cli lib install):
@@ -40,8 +51,8 @@
 //  Identity
 // ============================================================
 #define APP_NAME    "Orchestra-Node"
-#define APP_VERSION "2.7.0"
-#define APP_VERSION_BYTE 0x27   // reported in uplink replies (major << 4 | minor)
+#define APP_VERSION "2.8.0"
+#define APP_VERSION_BYTE 0x28   // reported in uplink replies (major << 4 | minor)
 
 // ============================================================
 //  Pin assignments  (RF-Nano: CE=D10, CSN=D9, SPI=D11-13)
@@ -127,6 +138,14 @@ static const uint8_t CHAN_MAGIC[4] = { 'C', 'H', 'A', 'N' };
 #define CHAN_DELAY      8       // switch: ms until the change (uint16 LE)
 #define CHAN_CHECK      10      // ~(sum of bytes 4..9)
 #define CHAN_CONFIRMED  0x01    // beacon flag: store the channel in EEPROM
+#define CHAN_DWELL      11      // probe: ms on the probed channel (uint16 LE)
+#define CHAN_CHECK2     13      // probe: ~(byte 11 + byte 12)
+#define SYNC_POLL_KIND  6       // rgb[6]: 'T' = reply with the test counters
+
+// Survey test packets (gateway >= 1.13), same broadcast address as SYNC
+static const uint8_t TEST_MAGIC[4] = { 'T', 'E', 'S', 'T' };
+#define TEST_ID         4       // rgb[4]: test number, counters restart on a new one
+#define CHAN_MAX        83      // top of the 2.4 GHz ISM band (2483 MHz)
 
 // Channel record in EEPROM: two 5-byte records (addresses 0 and 8); the
 // newest valid one wins, a write always goes to the other slot: a power cut
@@ -148,6 +167,19 @@ struct __attribute__((packed)) node_reply_v1 {
     uint16_t react_us;    /* SYNC read -> reply loaded, for the latency budget */
 };
 #define REPLY_SIZE  sizeof(node_reply_v1)
+// Survey reply: counters of the last test (same size as node_reply_v1)
+struct __attribute__((packed)) node_test_reply {
+    uint8_t  magic;       /* 'T' */
+    uint8_t  addr;
+    uint8_t  token;
+    uint8_t  fw;
+    uint8_t  test_id;     /* test the counters belong to */
+    uint8_t  pad;
+    uint16_t test_rx;     /* TEST packets received */
+    uint16_t test_rpd;    /* ... of which above -64 dBm (RPD) */
+};
+static_assert(sizeof(node_test_reply) == sizeof(node_reply_v1),
+              "both replies must have the same size");
 // Wait after reading the poll before transmitting, so that the gateway has
 // switched to receive mode (make REPLY_DELAY_US=...)
 #ifndef REPLY_DELAY_US
@@ -218,6 +250,15 @@ bool          sw_pending   = false;        // announced switch
 unsigned long sw_at;
 uint8_t       sw_ch, sw_rate;
 unsigned long sync_fallback_ms = SYNC_FALLBACK_MS;
+bool          probing      = false;        // survey probe on another channel
+unsigned long probe_until;
+uint32_t      probe_dwell;
+uint8_t       probe_ret_ch, probe_ret_rate;
+bool          pr_pending   = false;        // probe announced, not started yet
+unsigned long pr_at;
+uint8_t       pr_ch, pr_rate;
+uint8_t       t_id = 0;                    // survey test counters
+uint16_t      t_rx = 0, t_rpd = 0;
 
 bool sync_mode() {
     return sync_seen && (millis() - last_sync_ms < SYNC_MODE_MS);
@@ -245,6 +286,7 @@ struct RadioStats {
     uint16_t switches;       // announced channel switches received
     uint16_t hunts;          // channel changes while looking for the gateway
     uint16_t stores;         // channel stored in EEPROM
+    uint16_t probes;         // survey probes (other channel / data rate)
 };
 
 static RadioStats stats;
@@ -319,7 +361,11 @@ void stats_step() {
              Serial.print(F(" switches "));      Serial.print(st.switches);
              Serial.print(F(" hunts "));         Serial.print(st.hunts);
              Serial.print(F(" stores "));        Serial.println(st.stores); break;
-    case 17: Serial.println(F("============================")); break;
+    case 17: Serial.print(F("  probes "));       Serial.print(st.probes);
+             Serial.print(F(" last test "));     Serial.print(t_id);
+             Serial.print(F(": rx "));           Serial.print(t_rx);
+             Serial.print(F(" rpd "));           Serial.println(t_rpd); break;
+    case 18: Serial.println(F("============================")); break;
     default: stats_line = STATS_IDLE; break;
     }
 }
@@ -379,7 +425,7 @@ void do_test_chase() {
 // ============================================================
 //  Uplink reply
 // ============================================================
-void send_reply(uint8_t token, unsigned long t0) {
+void send_reply(uint8_t token, uint8_t kind, unsigned long t0) {
     node_reply_v1 r;
     r.magic       = 'R';
     r.addr        = my_address;
@@ -387,10 +433,18 @@ void send_reply(uint8_t token, unsigned long t0) {
     r.fw          = APP_VERSION_BYTE;
     r.rx_frames   = up_rx_frames;
     r.lost_frames = up_lost_frames;
+    if (kind == 'T') {
+        node_test_reply *t = (node_test_reply *)&r;
+        t->magic    = 'T';
+        t->test_id  = t_id;
+        t->pad      = 0;
+        t->test_rx  = t_rx;
+        t->test_rpd = t_rpd;
+    }
 
     long wait = (long)REPLY_DELAY_US - (long)(micros() - t0);
     if (wait > 0) delayMicroseconds((unsigned int)wait);
-    r.react_us = (uint16_t)(micros() - t0);
+    if (kind != 'T') r.react_us = (uint16_t)(micros() - t0);
 
     radio.stopListening();
     radio.setPayloadSize(REPLY_SIZE);
@@ -421,7 +475,7 @@ static uint8_t rec_check(const ChanRec &r) {
     return (uint8_t)~(r.magic + r.seq + r.ch + r.rate);
 }
 static bool rec_valid(const ChanRec &r) {
-    return r.magic == CHAN_REC_MAGIC && r.ch <= 125 && r.rate <= RATE_2M &&
+    return r.magic == CHAN_REC_MAGIC && r.ch <= CHAN_MAX && r.rate <= RATE_2M &&
            r.check == rec_check(r);
 }
 
@@ -462,8 +516,23 @@ void handle_chan(const uint8_t *p) {
     uint8_t sum = 0;
     for (uint8_t i = CHAN_TYPE; i < CHAN_CHECK; i++) sum += p[i];
     uint8_t ch = p[CHAN_CHANNEL], rate = p[CHAN_RATE];
-    if (p[CHAN_CHECK] != (uint8_t)~sum || ch > 125 || rate > RATE_2M)
+    if (p[CHAN_CHECK] != (uint8_t)~sum || ch > CHAN_MAX || rate > RATE_2M)
         return;
+    if (p[CHAN_TYPE] == 'P') {
+        // Survey probe: go and come back on our own, whatever happens there
+        if (p[CHAN_CHECK2] != (uint8_t)~(uint8_t)(p[CHAN_DWELL] + p[CHAN_DWELL + 1]) ||
+            probing)
+            return;
+        uint16_t delay_ms = p[CHAN_DELAY] | (uint16_t)p[CHAN_DELAY + 1] << 8;
+        pr_pending  = true;
+        pr_at       = millis() + delay_ms;
+        pr_ch       = ch;
+        pr_rate     = rate;
+        probe_dwell = p[CHAN_DWELL] | (uint16_t)p[CHAN_DWELL + 1] << 8;
+        return;
+    }
+    if (probing)
+        return;   // the gateway is surveying: back to the normal channel later
     if (p[CHAN_TYPE] == 'S') {
         // Every copy restates the remaining time: the last one heard wins
         uint16_t delay_ms = p[CHAN_DELAY] | (uint16_t)p[CHAN_DELAY + 1] << 8;
@@ -502,7 +571,19 @@ void handle_packet(const node_packet_v1 &pkt) {
         }
         // Address 0 never transmits: it is the discreet way to disable a node
         if (my_address != 0 && pkt.rgb[SYNC_POLL_ADDR] == my_address)
-            send_reply(pkt.rgb[SYNC_POLL_TOKEN], t0);
+            send_reply(pkt.rgb[SYNC_POLL_TOKEN], pkt.rgb[SYNC_POLL_KIND], t0);
+        return;
+    }
+    if (pkt.dst_addr == SYNC_ADDR &&
+        memcmp(pkt.rgb, TEST_MAGIC, sizeof(TEST_MAGIC)) == 0) {
+        bool strong = radio.testRPD();   // latched for this packet
+        if (pkt.rgb[TEST_ID] != t_id) {
+            t_id  = pkt.rgb[TEST_ID];
+            t_rx  = 0;
+            t_rpd = 0;
+        }
+        t_rx++;
+        if (strong) t_rpd++;
         return;
     }
     if (pkt.dst_addr == SYNC_ADDR &&
@@ -669,11 +750,27 @@ void loop() {
     // --- Announced channel switch ---
     if (sw_pending && (long)(millis() - sw_at) >= 0) {
         sw_pending = false;
-        radio_tune(sw_ch, sw_rate);
+        if (!probing) radio_tune(sw_ch, sw_rate);
+    }
+
+    // --- Survey probe: start, then come back when the dwell is over ---
+    if (pr_pending && (long)(millis() - pr_at) >= 0) {
+        pr_pending     = false;
+        probing        = true;
+        probe_ret_ch   = cur_ch;
+        probe_ret_rate = cur_rate;
+        probe_until    = millis() + probe_dwell;
+        sw_pending     = false;
+        stats.probes++;
+        radio_tune(pr_ch, pr_rate);
+    }
+    if (probing && (long)(millis() - probe_until) >= 0) {
+        probing = false;
+        radio_tune(probe_ret_ch, probe_ret_rate);
     }
 
     // --- Gateway lost: alternate between the home and the stored channel ---
-    if (millis() - last_any_rx > (hunting ? HUNT_DWELL_MS : LOST_MS)) {
+    if (!probing && millis() - last_any_rx > (hunting ? HUNT_DWELL_MS : LOST_MS)) {
         bool on_home = cur_ch == RADIO_CHANNEL && cur_rate == HOME_RATE;
         if (!hunting) Serial.println(F("[INFO] Gateway lost — hunting"));
         hunting = true;
